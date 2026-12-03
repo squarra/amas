@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from tag.arena import EVADER, PURSUER
+from tag.arena import EVADER, PURSUER, Arena
 from tag.dqn import DQN_PATH, DQNPursuer
 from tag.episode import evaluate
 from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES
@@ -25,9 +25,11 @@ def main() -> None:
     args = parser.parse_args()
 
     pursuers = dict(PURSUER_STRATEGIES)
-    # DQN weights only work with the radius they were trained with; skip instead of crashing mid-run
-    if Path(DQN_PATH).exists() and torch.load(DQN_PATH)["radius"] == args.radius:
-        pursuers["dqn"] = DQNPursuer(DQN_PATH)
+    # DQN weights only work with the radius and observation channels they were trained with; skip instead of crashing mid-run
+    if Path(DQN_PATH).exists():
+        checkpoint = torch.load(DQN_PATH)
+        if checkpoint["radius"] == args.radius and checkpoint.get("channels", 3) == Arena().observe(0, args.radius).shape[0]:
+            pursuers["dqn"] = DQNPursuer(DQN_PATH)
 
     # same seed range for every cell (common random numbers), so cells are directly comparable
     rates = np.zeros((len(pursuers), len(EVADER_STRATEGIES)))

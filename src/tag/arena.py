@@ -3,7 +3,7 @@ from itertools import combinations
 import numpy as np
 
 EVADER, PURSUER = 0, 1
-WALLS, TEAMMATES, OPPONENTS = range(3)
+WALLS, TEAMMATES, OPPONENTS, VISITED = range(4)
 STAY, UP, DOWN, LEFT, RIGHT = range(5)
 MOVES = np.array([(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)])
 
@@ -44,6 +44,9 @@ class Arena:
             if not self.caught():
                 break
 
+        self.visits = np.zeros((2, *self.walls.shape), dtype=int)
+        np.add.at(self.visits, (self.roles, *self.positions.T), 1)
+
     @property
     def evaders(self) -> np.ndarray:
         return self.positions[self.roles == EVADER]
@@ -60,7 +63,7 @@ class Arena:
         if radius is None:
             radius = max(self.walls.shape) - 1
         size = 2 * radius + 1
-        obs = np.zeros((3, size, size), dtype=bool)
+        obs = np.zeros((4, size, size), dtype=bool)
         r, c = self.positions[agent]
         if radius not in self.padded_walls:
             self.padded_walls[radius] = np.pad(self.walls, radius, constant_values=True)
@@ -69,6 +72,7 @@ class Arena:
             dr, dc = pos - self.positions[agent]
             if j != agent and max(abs(dr), abs(dc)) <= radius:
                 obs[TEAMMATES if self.roles[j] == self.roles[agent] else OPPONENTS, dr + radius, dc + radius] = True
+        obs[VISITED] = np.pad(self.visits[self.roles[agent]] > 0, radius)[r : r + size, c : c + size]
         return obs
 
     def caught(self) -> bool:
@@ -96,3 +100,4 @@ class Arena:
                             changed = True
 
         self.positions = new
+        np.add.at(self.visits, (self.roles, *new.T), 1)
