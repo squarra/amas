@@ -12,6 +12,7 @@ dependencies = [
 [project.scripts]
 tag = "tag:main"
 tag-train = "tag.dqn:main"
+tag-train-ga = "tag.mlp_ga:main"
 tag-leaderboard = "tag.leaderboard:main"
 
 [build-system]
