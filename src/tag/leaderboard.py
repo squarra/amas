@@ -7,6 +7,7 @@ import torch
 from tag.arena import EVADER, PURSUER, Arena
 from tag.dqn import DQN_PATH, DQNPursuer
 from tag.episode import evaluate
+from tag.neuro import NeuroStrategy, n_params
 from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES
 
 
@@ -30,16 +31,22 @@ def main() -> None:
         checkpoint = torch.load(DQN_PATH)
         if checkpoint["radius"] == args.radius and checkpoint.get("channels", 3) == Arena().observe(0, args.radius).shape[0]:
             pursuers["dqn"] = DQNPursuer(DQN_PATH)
+    evaders = dict(EVADER_STRATEGIES)
+    for role, strategies in (("pursuer", pursuers), ("evader", evaders)):
+        # like DQN: skip weights trained with another observation shape (genome length depends on it)
+        path = Path(f"neuro_{role}.npy")
+        if path.exists() and len(np.load(path)) == n_params(Arena().observe(0, args.radius).size):
+            strategies["neuro"] = NeuroStrategy(path)
 
     # same seed range for every cell (common random numbers), so cells are directly comparable
-    rates = np.zeros((len(pursuers), len(EVADER_STRATEGIES)))
+    rates = np.zeros((len(pursuers), len(evaders)))
     steps = rates.copy()
     for i, pursuer in enumerate(pursuers.values()):
-        for j, evader in enumerate(EVADER_STRATEGIES.values()):
+        for j, evader in enumerate(evaders.values()):
             strategies = {PURSUER: pursuer, EVADER: evader}
             rates[i, j], steps[i, j] = evaluate(strategies, args.episodes, args.evaders, args.pursuers, args.seed, args.max_steps, args.radius)
 
-    p_names, e_names = list(pursuers), list(EVADER_STRATEGIES)
+    p_names, e_names = list(pursuers), list(evaders)
     out = [
         (
             f"Capture rate ±95% CI (mean steps). {args.pursuers} pursuers vs {args.evaders} evaders, {args.episodes} episodes, "
