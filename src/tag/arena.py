@@ -55,10 +55,6 @@ class Arena:
     def pursuers(self) -> np.ndarray:
         return self.positions[self.roles == PURSUER]
 
-    # def is_free(self, r: int, c: int) -> bool:
-    # h, w = self.walls.shape
-    # return 0 <= r < h and 0 <= c < w and not self.walls[r, c]
-
     def observe(self, agent: int, radius: int | None = None) -> np.ndarray:
         if radius is None:
             radius = max(self.walls.shape) - 1
@@ -90,7 +86,6 @@ class Arena:
         new = old + MOVES[actions]
 
         for i in range(self.n_agents):
-            # if not self.is_free(*new[i]):
             if not is_free(self.walls, *new[i]):
                 new[i] = old[i]
 

@@ -81,86 +81,34 @@ def astar_pursuer(obs: np.ndarray, rng: np.random.Generator) -> int:
 
 
 def genetic(obs: np.ndarray, rng: np.random.Generator, sign: int) -> int:
-    p_size = 15  # this is the size of population
-    generations = 10  # total how many geneations will be created
-    c_length = 5  # this is the length of off-sprimg / chromosome
-    mutation = 0.1  # this is the percentage of mutation i.e. 10%
-
     opponents = np.argwhere(obs[OPPONENTS])
-
     if len(opponents) == 0:
         return random_strategy(obs, rng)
+    p_size, generations, length, mutation = 15, 10, 5, 0.1
 
-    # 1: Generating random population of length 5 [from 0 to 4]. it will form 15 X 5 array. there will be 15 off-springs
-    population = rng.integers(0, len(MOVES), size=(p_size, c_length))
+    def fitness(plan: np.ndarray) -> int:
+        position, score = center(obs), 0
+        for action in plan:
+            if is_free(obs[WALLS], *(position + MOVES[action])):
+                position = position + MOVES[action]
+            score += sign * nearest_distance(position, opponents)  # evaders (+1) maximise distance, pursuers (-1) minimise it
+        return score
 
-    # 2: Evaluate the fitness of each cell(r,c) and calculate the fitness value of each entire row
-    # one row is a one off-spring
-    def fitness(off_spring):
+    def tournament(scores: list[int]) -> np.ndarray:
+        return population[max(rng.choice(p_size, size=3, replace=False), key=lambda i: scores[i])]
 
-        position = center(obs).copy()
-        total_score = 0
-
-        for action in off_spring:
-            new_position = position + MOVES[action]
-
-            if is_free(obs[WALLS], *new_position):
-                position = new_position
-
-            distance = nearest_distance(position, opponents)
-
-            total_score += sign * distance  # here sign we are taking -1 or 1 to identify evader and purusers
-            # for eavders distrance should be less and for pursure value should be greater
-        return total_score
-
-    # Genetic algorithm generations
-    for generation in range(generations):
-        scores = [fitness(off_spring) for off_spring in population]
-
-        new_population = []
-
-        # Keep the best off_spring
-        best_index = int(np.argmax(scores))
-        new_population.append(population[best_index].copy())
-
-        # Create the remaining off_spring
-        while len(new_population) < p_size:
-            # Selection of parents using tournament
-            def select_parent(scores, population):
-
-                candidates = rng.choice(p_size, size=3, replace=False)
-
-                winner = max(candidates, key=lambda candidate_index: scores[candidate_index])
-
-                return population[winner]
-
-            parent1 = select_parent(scores, population)
-            parent2 = select_parent(scores, population)
-
-            # combining parent one and parent 2 gene to form a child
-            if c_length > 1:
-                point = int(rng.integers(1, c_length))
-                child = np.concatenate((parent1[:point], parent2[point:]))
-            else:
-                child = parent1.copy()
-
-            # Mutation
-            for i in range(c_length):
-                if rng.random() < mutation:
-                    child[i] = rng.integers(0, len(MOVES))
-
-            new_population.append(child)
-
-        population = np.array(new_population)
-
-    # Return first action of the best off_spring
-    final_scores = [fitness(off_spring) for off_spring in population]
-
-    best_index = int(np.argmax(final_scores))
-
-    best_off_spring = population[best_index]
-
-    return int(best_off_spring[0])
+    population = rng.integers(0, len(MOVES), size=(p_size, length))
+    for _ in range(generations):
+        scores = [fitness(plan) for plan in population]
+        children = [population[int(np.argmax(scores))]]  # elitism: keep the best plan
+        while len(children) < p_size:
+            point = rng.integers(1, length)  # one-point crossover
+            child = np.concatenate((tournament(scores)[:point], tournament(scores)[point:]))
+            mutate = rng.random(length) < mutation
+            child[mutate] = rng.integers(0, len(MOVES), size=mutate.sum())
+            children.append(child)
+        population = np.array(children)
+    return int(population[int(np.argmax([fitness(plan) for plan in population]))][0])
 
 
 def genetic_evader(obs: np.ndarray, rng: np.random.Generator) -> int:
