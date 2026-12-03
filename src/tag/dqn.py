@@ -6,6 +6,7 @@ import torch
 from torch import nn
 
 from tag.arena import EVADER, MOVES, PURSUER, Arena
+from tag.episode import select_actions
 from tag.strategies import EVADER_STRATEGIES, legal_actions
 
 REWARD_WEIGHTS = {"capture": 10.0, "step": -1.0, "novelty": 0.0}
@@ -150,6 +151,13 @@ def train(
     weights = {**REWARD_WEIGHTS, "novelty": novelty}
     captures, losses, updates, total_steps = [], [], 0, 0
 
+    def pursuer(obs: np.ndarray, _) -> int:
+        seen.append(obs)
+        if rng.random() < eps:
+            return int(rng.choice(legal_actions(obs)))
+        with torch.no_grad():
+            return int(masked_q(net, torch.from_numpy(obs[None]), torch.from_numpy(legal_mask(obs)[None])).argmax())
+
     for episode in range(episodes):
         eps = max(eps_end, 1 - episode / (0.6 * episodes))
         arena = Arena(1, n_pursuers, seed + episode)
@@ -157,20 +165,9 @@ def train(
 
         steps = 0
         while not arena.caught() and steps < max_steps:
-            observations = [arena.observe(i, radius) for i in range(arena.n_agents)]
-            with torch.no_grad():
-                obs = torch.from_numpy(np.stack([observations[i] for i in pursuers]))
-                legal = torch.from_numpy(np.stack([legal_mask(observations[i]) for i in pursuers]))
-                best = dict(zip(pursuers, masked_q(net, obs, legal).argmax(1).tolist()))
-
-            actions = []
-            for i, role in enumerate(arena.roles):
-                if role == EVADER:
-                    actions.append(evader_strategy(observations[i], arena.rng))
-                elif rng.random() < eps:
-                    actions.append(int(rng.choice(legal_actions(observations[i]))))
-                else:
-                    actions.append(best[i])
+            seen = []
+            actions = select_actions(arena, {EVADER: evader_strategy, PURSUER: pursuer}, radius)
+            observations = dict(zip(pursuers, seen))
 
             before = arena.positions.copy()
             arena.step(actions)
