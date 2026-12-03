@@ -68,10 +68,17 @@ class Arena:
         if radius not in self.padded_walls:
             self.padded_walls[radius] = np.pad(self.walls, radius, constant_values=True)
         obs[WALLS] = self.padded_walls[radius][r : r + size, c : c + size]
+        team = self.positions[self.roles == self.roles[agent]]
         for j, pos in enumerate(self.positions):
             dr, dc = pos - self.positions[agent]
-            if j != agent and max(abs(dr), abs(dc)) <= radius:
-                obs[TEAMMATES if self.roles[j] == self.roles[agent] else OPPONENTS, dr + radius, dc + radius] = True
+            if j == agent:
+                continue
+            if self.roles[j] == self.roles[agent]:
+                if max(abs(dr), abs(dc)) <= radius:
+                    obs[TEAMMATES, dr + radius, dc + radius] = True
+            elif np.abs(team - pos).max(axis=1).min() <= radius:
+                # shared vision: opponents seen by any teammate, clamped to the window edge if out of own view
+                obs[OPPONENTS, np.clip(dr, -radius, radius) + radius, np.clip(dc, -radius, radius) + radius] = True
         obs[VISITED] = np.pad(self.visits[self.roles[agent]] > 0, radius)[r : r + size, c : c + size]
         return obs
 
