@@ -57,12 +57,14 @@ def astar_pursuer(obs: np.ndarray, rng: np.random.Generator) -> int:
     # Entries contain: estimated total cost, travelled cost, cell, first action.
     frontier = [(heuristic(start), 0, start, STAY)]
     costs = {start: 0}
+    closest = (heuristic(start), STAY)
     while frontier:
         _, cost, cell, first_action = heapq.heappop(frontier)
         if cost != costs[cell]:
             continue
         if heuristic(cell) == 0:
             return first_action
+        closest = min(closest, (heuristic(cell), first_action))
         for action, move in enumerate(MOVES):
             if action == STAY:
                 continue
@@ -75,7 +77,7 @@ def astar_pursuer(obs: np.ndarray, rng: np.random.Generator) -> int:
                 first = action if cell == start else first_action
                 priority = new_cost + heuristic(next_cell)
                 heapq.heappush(frontier, (priority, new_cost, next_cell, first))
-    return STAY  # No route to any evader within the view.
+    return closest[1]  # No route within the view: head for the reachable cell closest to an evader.
 
 
 def genetic(obs: np.ndarray, rng: np.random.Generator, sign: int) -> int:
@@ -87,7 +89,7 @@ def genetic(obs: np.ndarray, rng: np.random.Generator, sign: int) -> int:
     opponents = np.argwhere(obs[OPPONENTS])
 
     if len(opponents) == 0:
-        return STAY
+        return random_strategy(obs, rng)
 
     # 1: Generating random population of length 5 [from 0 to 4]. it will form 15 X 5 array. there will be 15 off-springs
     population = rng.integers(0, len(MOVES), size=(p_size, c_length))
