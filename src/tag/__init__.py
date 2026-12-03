@@ -7,10 +7,12 @@ from tag.dqn import DQN_PATH, DQNPursuer
 from tag.episode import evaluate, select_actions
 from tag.render import CELL, draw
 from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES
+from tag.mlp_ga import GA_PATH, GAPursuer
 
 
 def main() -> None:
-    pursuer_strategies = {**PURSUER_STRATEGIES, "dqn": DQNPursuer(DQN_PATH)}
+    #pursuer_strategies = {**PURSUER_STRATEGIES, "dqn": DQNPursuer(DQN_PATH)}
+    pursuer_strategies = {**PURSUER_STRATEGIES, "dqn": DQNPursuer(DQN_PATH), "neuro": GAPursuer(GA_PATH)}
     parser = argparse.ArgumentParser()
     parser.add_argument("-ne", "--evaders", type=int, default=1)
     parser.add_argument("-np", "--pursuers", type=int, default=3)
