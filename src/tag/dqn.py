@@ -7,10 +7,15 @@ from torch import nn
 
 from tag.arena import EVADER, MOVES, PURSUER, Arena
 from tag.episode import select_actions
-from tag.strategies import EVADER_STRATEGIES, legal_actions
+from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES, legal_actions
 
-REWARD_WEIGHTS = {"capture": 10.0, "step": -1.0, "novelty": 0.0}
-DQN_PATH = "dqn_pursuer.pt"
+REWARD_WEIGHTS = {
+    PURSUER: {"capture": 10.0, "step": -1.0, "novelty": 0.0},
+    EVADER: {"capture": -10.0, "step": 1.0, "novelty": 0.0},
+}
+ROLES = {"pursuer": PURSUER, "evader": EVADER}
+ROLE_NAMES = {role: name for name, role in ROLES.items()}
+DQN_PATHS = {PURSUER: "dqn_pursuer.pt", EVADER: "dqn_evader.pt"}
 
 
 def downsample(n: int) -> int:
@@ -81,16 +86,32 @@ def masked_q(net: QNetwork, obs: torch.Tensor, legal: torch.Tensor) -> torch.Ten
     return net(obs).masked_fill(~legal, float("-inf"))
 
 
-class DQNPursuer:
-    def __init__(self, path: str = DQN_PATH):
-        self.path = Path(path)
+def usable(role: int, radius: int | None) -> bool:
+    path = Path(DQN_PATHS[role])
+    if not path.exists():
+        return False
+    checkpoint = torch.load(path)
+    return (
+        checkpoint.get("role", "pursuer") == ROLE_NAMES[role]
+        and checkpoint["radius"] == radius
+        and checkpoint.get("channels", 3) == Arena().observe(0, radius).shape[0]
+    )
+
+
+class DQNAgent:
+    def __init__(self, role: int = PURSUER, path: str | None = None):
+        self.role = role
+        self.path = Path(path or DQN_PATHS[role])
         self.net = None
 
     def __call__(self, obs: np.ndarray, rng: np.random.Generator) -> int:
         if self.net is None:
+            name = ROLE_NAMES[self.role]
             if not self.path.exists():
-                raise SystemExit(f"{self.path} not found, train first with tag-train")
+                raise SystemExit(f"{self.path} not found, train first with tag-train --role {name}")
             checkpoint = torch.load(self.path)
+            if checkpoint.get("role", "pursuer") != name:
+                raise SystemExit(f"{self.path} was trained for the {checkpoint.get('role', 'pursuer')} role, not {name}")
             if checkpoint.get("channels", 3) != obs.shape[0]:
                 raise SystemExit(f"{self.path} was trained with {checkpoint.get('channels', 3)} observation channels, retrain with tag-train")
             self.net = QNetwork(*obs.shape[:2])
@@ -125,8 +146,9 @@ def update(net: QNetwork, target: QNetwork, optimizer: torch.optim.Optimizer, ba
 
 def train(
     episodes: int,
-    evader_strategy,
-    n_pursuers: int = 3,
+    opponent,
+    role: int = PURSUER,
+    n_pursuers: int = 2,
     max_steps: int = 200,
     radius: int | None = None,
     novelty: float = 0.0,
@@ -148,10 +170,10 @@ def train(
     target.load_state_dict(net.state_dict())
     optimizer = torch.optim.Adam(net.parameters(), lr=lr)
     buffer = ReplayBuffer(buffer_size, obs_shape)
-    weights = {**REWARD_WEIGHTS, "novelty": novelty}
-    captures, losses, updates, total_steps = [], [], 0, 0
+    weights = {**REWARD_WEIGHTS[role], "novelty": novelty}
+    captures, lengths, losses, updates, total_steps = [], [], [], 0, 0
 
-    def pursuer(obs: np.ndarray, _) -> int:
+    def agent(obs: np.ndarray, _) -> int:
         seen.append(obs)
         if rng.random() < eps:
             return int(rng.choice(legal_actions(obs)))
@@ -161,23 +183,23 @@ def train(
     for episode in range(episodes):
         eps = max(eps_end, 1 - episode / (0.6 * episodes))
         arena = Arena(1, n_pursuers, seed + episode)
-        pursuers = np.flatnonzero(arena.roles == PURSUER)
+        learners = np.flatnonzero(arena.roles == role)
 
         steps = 0
         while not arena.caught() and steps < max_steps:
             seen = []
-            actions = select_actions(arena, {EVADER: evader_strategy, PURSUER: pursuer}, radius)
-            observations = dict(zip(pursuers, seen))
+            actions = select_actions(arena, {role: agent, 1 - role: opponent}, radius)
+            observations = dict(zip(learners, seen))
 
             before = arena.positions.copy()
             arena.step(actions)
             steps += 1
             total_steps += 1
             captured = arena.caught()
-            for i in pursuers:
+            for i in learners:
                 cell = tuple(arena.positions[i])
                 moved = cell != tuple(before[i])
-                r = reward(captured, 1 / np.sqrt(arena.visits[PURSUER][cell]) if moved else 0.0, weights)
+                r = reward(captured, 1 / np.sqrt(arena.visits[role][cell]) if moved else 0.0, weights)
                 next_obs = arena.observe(i, radius)
                 buffer.add(observations[i], actions[i], r, next_obs, captured, legal_mask(next_obs))
 
@@ -188,10 +210,14 @@ def train(
                     target.load_state_dict(net.state_dict())
 
         captures.append(arena.caught())
+        lengths.append(steps)
         if (episode + 1) % max(1, episodes // 10) == 0:
             chunk = max(1, episodes // 10)
             loss = np.mean(losses[-1000:]) if losses else float("nan")
-            print(f"episode {episode + 1}/{episodes}, eps {eps:.2f}, capture rate {np.mean(captures[-chunk:]):.0%}, loss {loss:.3f}")
+            print(
+                f"episode {episode + 1}/{episodes}, eps {eps:.2f}, capture rate {np.mean(captures[-chunk:]):.0%}, "
+                f"mean steps {np.mean(lengths[-chunk:]):.1f}, loss {loss:.3f}"
+            )
 
     return net
 
@@ -199,14 +225,35 @@ def train(
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("-n", "--episodes", type=int, default=2_000)
-    parser.add_argument("-e", "--evader", choices=EVADER_STRATEGIES, default="greedy")
-    parser.add_argument("-np", "--pursuers", type=int, default=3)
+    parser.add_argument("--role", choices=ROLES, default="pursuer")
+    parser.add_argument("-e", "--evader", choices=EVADER_STRATEGIES)
+    parser.add_argument("-p", "--pursuer", choices=PURSUER_STRATEGIES)
+    parser.add_argument("-np", "--pursuers", type=int, default=2)
     parser.add_argument("-m", "--max-steps", type=int, default=200)
     parser.add_argument("-r", "--radius", type=int)
-    parser.add_argument("-o", "--out", default=DQN_PATH)
+    parser.add_argument("-o", "--out")
     parser.add_argument("-b", "--novelty", type=float, default=0.0)
     args = parser.parse_args()
 
-    net = train(args.episodes, EVADER_STRATEGIES[args.evader], args.pursuers, args.max_steps, args.radius, args.novelty)
-    torch.save({"state_dict": net.state_dict(), "radius": args.radius, "channels": net.channels, "novelty": args.novelty}, args.out)
-    print(f"saved {args.out}")
+    role = ROLES[args.role]
+    if role == PURSUER and args.pursuer:
+        parser.error("-p picks the opponent when training evaders, use -e with --role pursuer")
+    if role == EVADER and args.evader:
+        parser.error("-e picks the opponent when training pursuers, use -p with --role evader")
+    if role == EVADER and args.novelty:
+        parser.error("the novelty bonus is only meant for pursuers")
+    opponent = PURSUER_STRATEGIES[args.pursuer or "greedy"] if role == EVADER else EVADER_STRATEGIES[args.evader or "greedy"]
+    out = args.out or DQN_PATHS[role]
+
+    net = train(
+        args.episodes,
+        opponent,
+        role=role,
+        n_pursuers=args.pursuers,
+        max_steps=args.max_steps,
+        radius=args.radius,
+        novelty=args.novelty,
+    )
+    checkpoint = {"state_dict": net.state_dict(), "role": args.role, "radius": args.radius, "channels": net.channels, "novelty": args.novelty}
+    torch.save(checkpoint, out)
+    print(f"saved {out}")
