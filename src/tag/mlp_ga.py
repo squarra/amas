@@ -1,10 +1,3 @@
-"""Neuroevolution: a genetic algorithm that evolves the weights of an MLP.
-
-Same steps as `genetic()` in strategies.py, but:
-- chromosome = all MLP weights (instead of 5 moves)
-- fitness    = play full games with that MLP (instead of simulating 5 moves)
-- the GA runs once during training; in the game the best MLP just picks one move per step
-"""
 
 import argparse
 from pathlib import Path
@@ -14,19 +7,19 @@ import torch
 from torch import nn
 from torch.nn.utils import parameters_to_vector, vector_to_parameters
 
-from tag.arena import EVADER, MOVES, OPPONENTS, Arena
+from tag.arena import EVADER, MOVES, OPPONENTS,WALLS,TEAMMATES, Arena
 from tag.strategies import EVADER_STRATEGIES, legal_actions, random_strategy
 
 GA_PATH = "ga_pursuer.pt"
 
 
 class MLP(nn.Module):
-    """Multi-Layer Perceptron: flatten the 3 x size x size grid, then fully connected layers -> one score per move."""
 
     def __init__(self, size: int, hidden: tuple[int, ...] = (32,)):
         super().__init__()
         layers: list[nn.Module] = [nn.Flatten()]
-        in_features = 3 * size * size  # walls, teammates, opponents
+        #in_features = 3 * size * size
+        in_features = size * size  # ek hi grid: walls, teammates, opponents sab ek saath
         for h in hidden:
             layers += [nn.Linear(in_features, h), nn.ReLU()]
             in_features = h
@@ -35,7 +28,13 @@ class MLP(nn.Module):
 
     def forward(self, obs: torch.Tensor) -> torch.Tensor:
         return self.net(obs.float())
-
+    
+def reduced_input(obs: np.ndarray) -> np.ndarray:
+    grid = np.zeros(obs.shape[1:], dtype=np.float32)
+    grid[obs[WALLS] > 0] = -1.0
+    grid[obs[TEAMMATES] > 0] = -0.5
+    grid[obs[OPPONENTS] > 0] = 1.0
+    return grid
 
 def legal_mask(obs: np.ndarray) -> np.ndarray:
     mask = np.zeros(len(MOVES), dtype=bool)
@@ -46,15 +45,16 @@ def legal_mask(obs: np.ndarray) -> np.ndarray:
 def choose_move(net: MLP, obs: np.ndarray, rng: np.random.Generator) -> int:
     """obs -> MLP -> 5 scores -> best legal move."""
     if not obs[OPPONENTS].any():
-        return random_strategy(obs, rng)  # no evader in view: explore randomly, like greedy and astar do
+        return random_strategy(obs, rng) 
     with torch.no_grad():
-        scores = net(torch.from_numpy(obs[None]))[0]
-    scores[~torch.from_numpy(legal_mask(obs))] = float("-inf")  # never walk into a wall
+        #scores = net(torch.from_numpy(obs[None]))[0]
+        scores = net(torch.from_numpy(reduced_input(obs)[None]))[0]
+    scores[~torch.from_numpy(legal_mask(obs))] = float("-inf")
     return int(scores.argmax())
 
 
 def play(net: MLP, evader_strategy, seed: int, n_pursuers: int, max_steps: int, radius: int) -> float:
-    """One full game. All pursuers use the same MLP. Returns the score of this game."""
+   
     arena = Arena(1, n_pursuers, seed)
     steps = 0
     total_distance = 0
@@ -65,28 +65,28 @@ def play(net: MLP, evader_strategy, seed: int, n_pursuers: int, max_steps: int, 
             if role == EVADER:
                 actions.append(evader_strategy(obs, arena.rng))
             else:
-                actions.append(choose_move(net, obs, arena.rng))  # MLP decides ONE move for this step
+                actions.append(choose_move(net, obs, arena.rng)) 
         arena.step(actions)
         steps += 1
         total_distance += min(np.abs(p - arena.evaders[0]).sum() for p in arena.pursuers)
 
     if arena.caught():
-        return 100 + (max_steps - steps)  # caught: 100 points + bonus for being fast
-    # not caught: the closer the pursuers stayed to the evader during the game, the better
+        return 100 + (max_steps - steps) 
+
     return -total_distance / steps
 
 
 def train(
     evader_strategy,
-    p_size: int = 30,  # size of population (how many MLPs)
-    generations: int = 40,  # how many generations will be created
-    games: int = 8,  # how many games each MLP plays to get its fitness
-    mutation: float = 0.05,  # probability that one weight is mutated
-    sigma: float = 0.1,  # how big a mutation is (size of the random noise)
-    elites: int = 2,  # best MLPs copied unchanged into the next generation
+    p_size: int = 50,  # population
+    generations: int = 1000,  # no of generations
+    games: int = 10,  # rounds of game
+    mutation: float = 0.05,  # mutation %
+    sigma: float = 0.1,  # noise factor
+    elites: int = 2,  # copy of best MLP
     hidden: tuple[int, ...] = (32,),
     n_pursuers: int = 3,
-    max_steps: int = 100,
+    max_steps: int = 200,
     radius: int = 3,
     seed: int = 0,
 ) -> MLP:
@@ -172,8 +172,8 @@ class GAPursuer:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("-e", "--evader", choices=EVADER_STRATEGIES, default="greedy")
-    parser.add_argument("-g", "--generations", type=int, default=40)
-    parser.add_argument("-ps", "--population", type=int, default=30)
+    parser.add_argument("-g", "--generations", type=int, default=100)
+    parser.add_argument("-ps", "--population", type=int, default=50)
     parser.add_argument("--games", type=int, default=8)
     parser.add_argument("-np", "--pursuers", type=int, default=3)
     parser.add_argument("-m", "--max-steps", type=int, default=100)
