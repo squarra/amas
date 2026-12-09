@@ -2,7 +2,6 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-import torch
 
 from tag.arena import EVADER, PURSUER
 from tag.dqn import DQNAgent, usable
