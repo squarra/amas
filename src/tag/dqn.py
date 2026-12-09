@@ -14,8 +14,8 @@ REWARD_WEIGHTS = {
     EVADER: {"capture": -10.0, "step": 1.0, "novelty": 0.0},
 }
 ROLES = {"pursuer": PURSUER, "evader": EVADER}
+ROLE_NAMES = {role: name for name, role in ROLES.items()}
 DQN_PATHS = {PURSUER: "dqn_pursuer.pt", EVADER: "dqn_evader.pt"}
-DQN_PATH = DQN_PATHS[PURSUER]
 
 
 def downsample(n: int) -> int:
@@ -86,16 +86,32 @@ def masked_q(net: QNetwork, obs: torch.Tensor, legal: torch.Tensor) -> torch.Ten
     return net(obs).masked_fill(~legal, float("-inf"))
 
 
-class DQNPursuer:
-    def __init__(self, path: str = DQN_PATH):
-        self.path = Path(path)
+def usable(role: int, radius: int | None) -> bool:
+    path = Path(DQN_PATHS[role])
+    if not path.exists():
+        return False
+    checkpoint = torch.load(path)
+    return (
+        checkpoint.get("role", "pursuer") == ROLE_NAMES[role]
+        and checkpoint["radius"] == radius
+        and checkpoint.get("channels", 3) == Arena().observe(0, radius).shape[0]
+    )
+
+
+class DQNAgent:
+    def __init__(self, role: int = PURSUER, path: str | None = None):
+        self.role = role
+        self.path = Path(path or DQN_PATHS[role])
         self.net = None
 
     def __call__(self, obs: np.ndarray, rng: np.random.Generator) -> int:
         if self.net is None:
+            name = ROLE_NAMES[self.role]
             if not self.path.exists():
-                raise SystemExit(f"{self.path} not found, train first with tag-train")
+                raise SystemExit(f"{self.path} not found, train first with tag-train --role {name}")
             checkpoint = torch.load(self.path)
+            if checkpoint.get("role", "pursuer") != name:
+                raise SystemExit(f"{self.path} was trained for the {checkpoint.get('role', 'pursuer')} role, not {name}")
             if checkpoint.get("channels", 3) != obs.shape[0]:
                 raise SystemExit(f"{self.path} was trained with {checkpoint.get('channels', 3)} observation channels, retrain with tag-train")
             self.net = QNetwork(*obs.shape[:2])
