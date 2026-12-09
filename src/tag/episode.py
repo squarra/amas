@@ -1,10 +1,19 @@
 import numpy as np
 
-from tag.arena import Arena
+from tag.arena import EVADER, MOVES, PURSUER, Arena, is_free
 
 
 def select_actions(arena: Arena, strategies: dict, radius: int | None = None) -> list[int]:
-    return [strategies[role](arena.observe(i, radius), arena.rng) for i, role in enumerate(arena.roles)]
+    real, actions = arena.positions, [0] * arena.n_agents
+    for team in (EVADER, PURSUER):
+        arena.positions = real.copy()
+        for i in np.flatnonzero(arena.roles == team):
+            actions[i] = strategies[team](arena.observe(i, radius), arena.rng)
+            target = arena.positions[i] + MOVES[actions[i]]
+            if is_free(arena.walls, *target):
+                arena.positions[i] = target
+    arena.positions = real
+    return actions
 
 
 def run_episode(arena: Arena, strategies: dict, max_steps: int, radius: int | None = None) -> int:

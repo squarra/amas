@@ -2,10 +2,9 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-import torch
 
 from tag.arena import EVADER, PURSUER
-from tag.dqn import DQN_PATH, DQNPursuer
+from tag.dqn import DQNAgent, usable
 from tag.episode import evaluate
 from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES
 
@@ -17,27 +16,29 @@ def ci95(p: float, n: int) -> float:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Cross table: every pursuer vs every evader on the same seeds")
     parser.add_argument("-ne", "--evaders", type=int, default=1)
-    parser.add_argument("-np", "--pursuers", type=int, default=3)
+    parser.add_argument("-np", "--pursuers", type=int, default=2)
     parser.add_argument("-s", "--seed", type=int, default=0)
     parser.add_argument("-r", "--radius", type=int)
     parser.add_argument("-m", "--max-steps", type=int, default=200)
     parser.add_argument("-n", "--episodes", type=int, default=100)
     args = parser.parse_args()
 
-    pursuers = dict(PURSUER_STRATEGIES)
-    # DQN weights only work with the radius they were trained with; skip instead of crashing mid-run
-    if Path(DQN_PATH).exists() and torch.load(DQN_PATH)["radius"] == args.radius:
-        pursuers["dqn"] = DQNPursuer(DQN_PATH)
+    pursuers, evaders = dict(PURSUER_STRATEGIES), dict(EVADER_STRATEGIES)
+    # DQN weights only work with the role, radius and observation channels they were trained with; skip instead of crashing mid-run
+    if usable(PURSUER, args.radius):
+        pursuers["dqn"] = DQNAgent(PURSUER)
+    if usable(EVADER, args.radius):
+        evaders["dqn"] = DQNAgent(EVADER)
 
     # same seed range for every cell (common random numbers), so cells are directly comparable
-    rates = np.zeros((len(pursuers), len(EVADER_STRATEGIES)))
+    rates = np.zeros((len(pursuers), len(evaders)))
     steps = rates.copy()
     for i, pursuer in enumerate(pursuers.values()):
-        for j, evader in enumerate(EVADER_STRATEGIES.values()):
+        for j, evader in enumerate(evaders.values()):
             strategies = {PURSUER: pursuer, EVADER: evader}
             rates[i, j], steps[i, j] = evaluate(strategies, args.episodes, args.evaders, args.pursuers, args.seed, args.max_steps, args.radius)
 
-    p_names, e_names = list(pursuers), list(EVADER_STRATEGIES)
+    p_names, e_names = list(pursuers), list(evaders)
     out = [
         (
             f"Capture rate ±95% CI (mean steps). {args.pursuers} pursuers vs {args.evaders} evaders, {args.episodes} episodes, "

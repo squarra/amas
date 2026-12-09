@@ -15,6 +15,7 @@ uv sync
 | evader  | `random` | random legal move                                  |
 | evader  | `greedy` | maximizes distance to nearest visible pursuer      |
 | evader  | `genetic`| genetic algorithm evolves a 5-move escape plan     |
+| evader  | `dqn`    | Deep Q-Network, needs `dqn_evader.pt` (see below)  |
 | pursuer | `random` | random legal move                                  |
 | pursuer | `greedy` | minimizes distance to nearest visible evader       |
 | pursuer | `astar`  | A* to the nearest visible evader                   |
@@ -42,8 +43,11 @@ Options: `-ne/-np` number of evaders/pursuers, `-r` view radius (default: full m
 ## Training
 
 ```bash
+uv run tag-train --role evader     # DQN evader vs greedy pursuers
 uv run tag-train                   # DQN pursuer vs greedy evader, 2000 episodes
 ```
 
 Weights are not in git. Download `dqn_pursuer.pt` from "universe link" into the repo root.
 A model only works with the radius (`-r`) it was trained with.
+
+Training uses 2 pursuers by default, same as play and leaderboard.
