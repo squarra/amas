@@ -1,4 +1,3 @@
-
 import argparse
 from pathlib import Path
 
@@ -7,18 +6,17 @@ import torch
 from torch import nn
 from torch.nn.utils import parameters_to_vector, vector_to_parameters
 
-from tag.arena import EVADER, MOVES, OPPONENTS,WALLS,TEAMMATES, Arena
+from tag.arena import EVADER, MOVES, OPPONENTS, TEAMMATES, WALLS, Arena
 from tag.strategies import EVADER_STRATEGIES, legal_actions, random_strategy
 
 GA_PATH = "ga_pursuer.pt"
 
 
 class MLP(nn.Module):
-
     def __init__(self, size: int, hidden: tuple[int, ...] = (32,)):
         super().__init__()
         layers: list[nn.Module] = [nn.Flatten()]
-        #in_features = 3 * size * size
+        # in_features = 3 * size * size
         in_features = size * size  # ek hi grid: walls, teammates, opponents sab ek saath
         for h in hidden:
             layers += [nn.Linear(in_features, h), nn.ReLU()]
@@ -28,13 +26,15 @@ class MLP(nn.Module):
 
     def forward(self, obs: torch.Tensor) -> torch.Tensor:
         return self.net(obs.float())
-    
+
+
 def reduced_input(obs: np.ndarray) -> np.ndarray:
     grid = np.zeros(obs.shape[1:], dtype=np.float32)
     grid[obs[WALLS] > 0] = -1.0
     grid[obs[TEAMMATES] > 0] = -0.5
     grid[obs[OPPONENTS] > 0] = 1.0
     return grid
+
 
 def legal_mask(obs: np.ndarray) -> np.ndarray:
     mask = np.zeros(len(MOVES), dtype=bool)
@@ -45,16 +45,16 @@ def legal_mask(obs: np.ndarray) -> np.ndarray:
 def choose_move(net: MLP, obs: np.ndarray, rng: np.random.Generator) -> int:
     """obs -> MLP -> 5 scores -> best legal move."""
     if not obs[OPPONENTS].any():
-        return random_strategy(obs, rng) 
+        return random_strategy(obs, rng)
     with torch.no_grad():
-        #scores = net(torch.from_numpy(obs[None]))[0]
+        # scores = net(torch.from_numpy(obs[None]))[0]
         scores = net(torch.from_numpy(reduced_input(obs)[None]))[0]
     scores[~torch.from_numpy(legal_mask(obs))] = float("-inf")
     return int(scores.argmax())
 
 
 def play(net: MLP, evader_strategy, seed: int, n_pursuers: int, max_steps: int, radius: int) -> float:
-   
+
     arena = Arena(1, n_pursuers, seed)
     steps = 0
     total_distance = 0
@@ -65,13 +65,13 @@ def play(net: MLP, evader_strategy, seed: int, n_pursuers: int, max_steps: int, 
             if role == EVADER:
                 actions.append(evader_strategy(obs, arena.rng))
             else:
-                actions.append(choose_move(net, obs, arena.rng)) 
+                actions.append(choose_move(net, obs, arena.rng))
         arena.step(actions)
         steps += 1
         total_distance += min(np.abs(p - arena.evaders[0]).sum() for p in arena.pursuers)
 
     if arena.caught():
-        return 100 + (max_steps - steps) 
+        return 100 + (max_steps - steps)
 
     return -total_distance / steps
 
@@ -194,6 +194,3 @@ def main() -> None:
     )
     torch.save({"state_dict": net.state_dict(), "radius": args.radius, "hidden": args.hidden}, args.out)
     print(f"saved {args.out}")
-
-
-
