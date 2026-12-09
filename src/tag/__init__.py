@@ -14,7 +14,7 @@ def main() -> None:
     pursuer_strategies = {**PURSUER_STRATEGIES, "dqn": DQNAgent(PURSUER)}
     parser = argparse.ArgumentParser()
     parser.add_argument("-ne", "--evaders", type=int, default=1)
-    parser.add_argument("-np", "--pursuers", type=int, default=3)
+    parser.add_argument("-np", "--pursuers", type=int, default=2)
     parser.add_argument("-e", "--evader", choices=evader_strategies, default="random")
     parser.add_argument("-p", "--pursuer", choices=pursuer_strategies, default="random")
     parser.add_argument("-s", "--seed", type=int, default=0)

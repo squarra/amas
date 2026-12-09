@@ -16,7 +16,7 @@ def ci95(p: float, n: int) -> float:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Cross table: every pursuer vs every evader on the same seeds")
     parser.add_argument("-ne", "--evaders", type=int, default=1)
-    parser.add_argument("-np", "--pursuers", type=int, default=3)
+    parser.add_argument("-np", "--pursuers", type=int, default=2)
     parser.add_argument("-s", "--seed", type=int, default=0)
     parser.add_argument("-r", "--radius", type=int)
     parser.add_argument("-m", "--max-steps", type=int, default=200)

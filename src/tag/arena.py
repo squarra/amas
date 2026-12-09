@@ -31,7 +31,7 @@ def is_free(walls: np.ndarray, r: int, c: int) -> bool:
 
 
 class Arena:
-    def __init__(self, n_evaders: int = 1, n_pursuers: int = 3, seed: int | None = None):
+    def __init__(self, n_evaders: int = 1, n_pursuers: int = 2, seed: int | None = None):
         self.walls = np.array([[c == "#" for c in row] for row in MAP.split()])
         self.roles = np.array([EVADER] * n_evaders + [PURSUER] * n_pursuers)
         self.n_agents = len(self.roles)
