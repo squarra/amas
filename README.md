@@ -25,7 +25,7 @@ uv sync
 ## Run
 
 ```bash
-uv run tag                         # watch random vs random
+uv run tag                         # watch greedy vs greedy
 uv run tag -p astar -e greedy      # pick strategies
 uv run tag -p dqn -n 200           # headless: capture rate + mean steps over 200 episodes
 ```

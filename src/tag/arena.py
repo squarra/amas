@@ -55,7 +55,6 @@ class Arena:
         return self.positions[self.roles == PURSUER]
 
     def observe(self, agent: int, radius: int | None = None) -> np.ndarray:
-        """The whole map, identical for a team apart from SELF; radius only limits which opponents the team sees."""
         role = self.roles[agent]
         team = self.positions[self.roles == role]
         opponents = self.positions[self.roles != role]
