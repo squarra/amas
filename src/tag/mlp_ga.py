@@ -6,7 +6,8 @@ import torch
 from torch import nn
 from torch.nn.utils import parameters_to_vector, vector_to_parameters
 
-from tag.arena import EVADER, MOVES, OPPONENTS, PURSUER, TEAMMATES, WALLS, Arena
+from tag.arena import EVADER, MOVES, OPPONENTS, PURSUER, SELF, TEAM, WALLS, Arena
+from tag.episode import play_round
 from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES, legal_actions, random_strategy
 
 GA_PATH = "ga_pursuer.pt"
@@ -31,7 +32,8 @@ class MLP(nn.Module):
 def reduced_input(obs: np.ndarray) -> np.ndarray:
     grid = np.zeros(obs.shape[1:], dtype=np.float32)
     grid[obs[WALLS] > 0] = -1.0
-    grid[obs[TEAMMATES] > 0] = -0.5
+    grid[obs[TEAM] & ~obs[SELF]] = -0.5
+    grid[obs[SELF]] = 0.5
     grid[obs[OPPONENTS] > 0] = 1.0
     return grid
 
@@ -55,17 +57,11 @@ def choose_move(net: MLP, obs: np.ndarray, rng: np.random.Generator) -> int:
 def play(net: MLP, learner, opponent_strategy, seed: int, n_pursuers: int, max_steps: int, radius: int) -> float:
 
     arena = Arena(1, n_pursuers, seed)
+    strategies = {learner: lambda obs, rng: choose_move(net, obs, rng), 1 - learner: opponent_strategy}
     steps = 0
     total_distance = 0
     while not arena.caught() and steps < max_steps:
-        actions = []
-        for i, role in enumerate(arena.roles):
-            obs = arena.observe(i, radius)
-            if role == learner:
-                actions.append(choose_move(net, obs, arena.rng))
-            else:
-                actions.append(opponent_strategy(obs, arena.rng))
-        arena.step(actions)
+        play_round(arena, strategies, radius)
         steps += 1
         total_distance += min(np.abs(p - arena.evaders[0]).sum() for p in arena.pursuers)
 
@@ -98,7 +94,7 @@ def train(
 ) -> MLP:
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
-    size = 2 * radius + 1
+    size = Arena().observe(0).shape[1]
     net = MLP(size, hidden)  # one MLP "body"; we swap different weights (chromosomes) into it
     c_length = len(parameters_to_vector(net.parameters()))  # length of chromosome = number of weights
     print(f"training {'evader' if learner == EVADER else 'pursuer'}, chromosome length (number of weights): {c_length}")
@@ -167,8 +163,6 @@ class GAAgent:
             if not self.path.exists():
                 raise SystemExit(f"{self.path} not found, train first with tag-train-ga")
             checkpoint = torch.load(self.path)
-            if obs.shape[1] != 2 * checkpoint["radius"] + 1:
-                raise SystemExit(f"{self.path} was trained with radius {checkpoint['radius']}, run with -r {checkpoint['radius']}")
             self.net = MLP(obs.shape[1], tuple(checkpoint["hidden"]))
             self.net.load_state_dict(checkpoint["state_dict"])
             self.net.eval()

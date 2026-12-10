@@ -3,17 +3,17 @@ from collections.abc import Callable
 
 import numpy as np
 
-from tag.arena import MOVES, OPPONENTS, STAY, WALLS, is_free
+from tag.arena import MOVES, OPPONENTS, SELF, STAY, WALLS, is_free
 
 type Strategy = Callable[[np.ndarray, np.random.Generator], int]
 
 
-def center(obs: np.ndarray) -> np.ndarray:
-    return np.full(2, obs.shape[1] // 2)
+def own_cell(obs: np.ndarray) -> np.ndarray:
+    return np.argwhere(obs[SELF])[0]
 
 
 def legal_actions(obs: np.ndarray) -> list[int]:
-    return [a for a, move in enumerate(MOVES) if is_free(obs[WALLS], *(center(obs) + move))]
+    return [a for a, move in enumerate(MOVES) if is_free(obs[WALLS], *(own_cell(obs) + move))]
 
 
 def nearest_distance(cell: np.ndarray, others: np.ndarray) -> int:
@@ -30,7 +30,7 @@ def greedy(obs: np.ndarray, rng: np.random.Generator, sign: int) -> int:
     if len(opponents) == 0:
         return random_strategy(obs, rng)
     actions = legal_actions(obs)
-    scores = [sign * nearest_distance(center(obs) + MOVES[a], opponents) for a in actions]
+    scores = [sign * nearest_distance(own_cell(obs) + MOVES[a], opponents) for a in actions]
     best = [a for a, s in zip(actions, scores) if s == max(scores)]
     return int(rng.choice(best))
 
@@ -44,11 +44,11 @@ def greedy_evader(obs: np.ndarray, rng: np.random.Generator) -> int:
 
 
 def astar_pursuer(obs: np.ndarray, rng: np.random.Generator) -> int:
-    """Find a shortest route within the view to a cell next to a visible evader and return its first action."""
+    """Find a shortest route to a cell next to a visible evader and return its first action."""
     evaders = np.argwhere(obs[OPPONENTS])
     if len(evaders) == 0:
         return random_strategy(obs, rng)
-    start = tuple(center(obs))
+    start = tuple(own_cell(obs))
 
     def heuristic(cell):
         # Capture happens at distance <= 1, so stop one cell before the evader.
@@ -77,7 +77,7 @@ def astar_pursuer(obs: np.ndarray, rng: np.random.Generator) -> int:
                 first = action if cell == start else first_action
                 priority = new_cost + heuristic(next_cell)
                 heapq.heappush(frontier, (priority, new_cost, next_cell, first))
-    return closest[1]  # No route within the view: head for the reachable cell closest to an evader.
+    return closest[1]  # No route: head for the reachable cell closest to an evader.
 
 
 def genetic(obs: np.ndarray, rng: np.random.Generator, sign: int) -> int:
@@ -87,7 +87,7 @@ def genetic(obs: np.ndarray, rng: np.random.Generator, sign: int) -> int:
     p_size, generations, length, mutation = 15, 10, 5, 0.1
 
     def fitness(plan: np.ndarray) -> int:
-        position, score = center(obs), 0
+        position, score = own_cell(obs), 0
         for action in plan:
             if is_free(obs[WALLS], *(position + MOVES[action])):
                 position = position + MOVES[action]
