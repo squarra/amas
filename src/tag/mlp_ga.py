@@ -6,17 +6,17 @@ import torch
 from torch import nn
 from torch.nn.utils import parameters_to_vector, vector_to_parameters
 
-from tag.arena import EVADER, MOVES, OPPONENTS, TEAMMATES, WALLS, Arena
-from tag.strategies import EVADER_STRATEGIES, legal_actions, random_strategy
+from tag.arena import EVADER, MOVES, OPPONENTS,PURSUER, TEAMMATES, WALLS, Arena
+from tag.strategies import EVADER_STRATEGIES,PURSUER_STRATEGIES, legal_actions, random_strategy
 
 GA_PATH = "ga_pursuer.pt"
+GA_EVADER_PATH = "ga_evader.pt"
 
 
 class MLP(nn.Module):
     def __init__(self, size: int, hidden: tuple[int, ...] = (32,)):
         super().__init__()
-        layers: list[nn.Module] = [nn.Flatten()]
-        # in_features = 3 * size * size
+        layers: list[nn.Module] = [nn.Flatten()]   
         in_features = size * size  # ek hi grid: walls, teammates, opponents sab ek saath
         for h in hidden:
             layers += [nn.Linear(in_features, h), nn.ReLU()]
@@ -43,17 +43,17 @@ def legal_mask(obs: np.ndarray) -> np.ndarray:
 
 
 def choose_move(net: MLP, obs: np.ndarray, rng: np.random.Generator) -> int:
-    """obs -> MLP -> 5 scores -> best legal move."""
+    """obs will be given to MLP and 5 scores are returned for each move. evader or pursure will choose move with highest value."""
     if not obs[OPPONENTS].any():
         return random_strategy(obs, rng)
     with torch.no_grad():
-        # scores = net(torch.from_numpy(obs[None]))[0]
+        
         scores = net(torch.from_numpy(reduced_input(obs)[None]))[0]
     scores[~torch.from_numpy(legal_mask(obs))] = float("-inf")
     return int(scores.argmax())
 
 
-def play(net: MLP, evader_strategy, seed: int, n_pursuers: int, max_steps: int, radius: int) -> float:
+def play(net: MLP,learner, opponent_strategy, seed: int, n_pursuers: int, max_steps: int, radius: int) -> float:
 
     arena = Arena(1, n_pursuers, seed)
     steps = 0
@@ -62,13 +62,19 @@ def play(net: MLP, evader_strategy, seed: int, n_pursuers: int, max_steps: int, 
         actions = []
         for i, role in enumerate(arena.roles):
             obs = arena.observe(i, radius)
-            if role == EVADER:
-                actions.append(evader_strategy(obs, arena.rng))
-            else:
+            if role == learner:
                 actions.append(choose_move(net, obs, arena.rng))
+            else: 
+                actions.append(opponent_strategy(obs, arena.rng))
         arena.step(actions)
         steps += 1
         total_distance += min(np.abs(p - arena.evaders[0]).sum() for p in arena.pursuers)
+
+    
+    if learner == EVADER:
+        if arena.caught():
+            return steps  # pakda gaya: jitni der bacha, utna achha (0 ... max_steps)
+        return max_steps + total_distance / steps  # bach gaya: hamesha pakray jaane se behtar, aur jitna door raha utna achha
 
     if arena.caught():
         return 100 + (max_steps - steps)
@@ -77,6 +83,8 @@ def play(net: MLP, evader_strategy, seed: int, n_pursuers: int, max_steps: int, 
 
 
 def train(
+    learner,
+    opponent_strategy,
     evader_strategy,
     p_size: int = 50,  # population
     generations: int = 1000,  # no of generations
@@ -95,7 +103,7 @@ def train(
     size = 2 * radius + 1
     net = MLP(size, hidden)  # one MLP "body"; we swap different weights (chromosomes) into it
     c_length = len(parameters_to_vector(net.parameters()))  # length of chromosome = number of weights
-    print(f"chromosome length (number of weights): {c_length}")
+    print(f"training {'evader' if learner == EVADER else 'pursuer'}, chromosome length (number of weights): {c_length}")
 
     # 1: Generating random population: p_size MLPs, each a vector of c_length random weights
     population = [parameters_to_vector(MLP(size, hidden).parameters()).detach() for _ in range(p_size)]
@@ -104,7 +112,7 @@ def train(
     def fitness(chromosome: torch.Tensor, gen: int) -> float:
         vector_to_parameters(chromosome, net.parameters())
         # every MLP of the same generation plays the SAME maps (fair), maps change every generation
-        return float(np.mean([play(net, evader_strategy, seed + gen * games + g, n_pursuers, max_steps, radius) for g in range(games)]))
+        return float(np.mean([play(net,learner, opponent_strategy, seed + gen * games + g, n_pursuers, max_steps, radius) for g in range(games)]))
 
     def select_parent(scores, population):
         candidates = rng.choice(p_size, size=3, replace=False)
@@ -168,10 +176,25 @@ class GAPursuer:
             self.net.eval()
         return choose_move(self.net, obs, rng)
 
+GAPursuer = GAAgent  # purana naam, taake purana code bhi chalta rahe
+
+
+def make_opponent(role, name: str):
+    """Opponent ka naam -> strategy. "neuro" = pehle se trained GA-MLP us role ke liye."""
+    if name == "neuro":
+        return GAAgent(GA_EVADER_PATH if role == EVADER else GA_PATH)
+    strategies = EVADER_STRATEGIES if role == EVADER else PURSUER_STRATEGIES
+    if name not in strategies:
+        raise SystemExit(f"unknown strategy {name!r}, choose from {[*strategies, 'neuro']}")
+    return strategies[name]
+
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("-e", "--evader", choices=EVADER_STRATEGIES, default="greedy")
+    parser.add_argument("--role", choices=["pursuer", "evader"], default="pursuer", help="kis ka MLP train karna hai")
+    parser.add_argument("-e", "--evader", default="greedy", help="evader ki strategy jab pursuer train ho raha ho (ya 'neuro')")
+    parser.add_argument("-p", "--pursuer", default="greedy", help="pursuers ki strategy jab evader train ho raha ho (ya 'neuro')")
+
     parser.add_argument("-g", "--generations", type=int, default=100)
     parser.add_argument("-ps", "--population", type=int, default=50)
     parser.add_argument("--games", type=int, default=8)
@@ -179,10 +202,19 @@ def main() -> None:
     parser.add_argument("-m", "--max-steps", type=int, default=100)
     parser.add_argument("-r", "--radius", type=int, default=3)
     parser.add_argument("--hidden", type=int, nargs="+", default=[32])
-    parser.add_argument("-o", "--out", default=GA_PATH)
+    parser.add_argument("-o", "--out", default=None, help="default: ga_pursuer.pt ya ga_evader.pt")
     args = parser.parse_args()
 
+    if args.role == "evader":
+        learner, opponent = EVADER, make_opponent(PURSUER, args.pursuer)
+        out = args.out or GA_EVADER_PATH
+    else:
+        learner, opponent = PURSUER, make_opponent(EVADER, args.evader)
+        out = args.out or GA_PATH
+
     net = train(
+        learner,
+        opponent,
         EVADER_STRATEGIES[args.evader],
         p_size=args.population,
         generations=args.generations,
@@ -192,5 +224,5 @@ def main() -> None:
         max_steps=args.max_steps,
         radius=args.radius,
     )
-    torch.save({"state_dict": net.state_dict(), "radius": args.radius, "hidden": args.hidden}, args.out)
-    print(f"saved {args.out}")
+    torch.save({"state_dict": net.state_dict(), "radius": args.radius, "hidden": args.hidden, "role": args.role}, out)
+    print(f"saved {out}")
