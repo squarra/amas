@@ -5,13 +5,14 @@ import pygame
 from tag.arena import EVADER, PURSUER, Arena
 from tag.dqn import DQNAgent
 from tag.episode import evaluate, select_actions
+from tag.mlp_ga import GA_PATH, GAPursuer
 from tag.render import CELL, draw
 from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES
 
 
 def main() -> None:
     evader_strategies = {**EVADER_STRATEGIES, "dqn": DQNAgent(EVADER)}
-    pursuer_strategies = {**PURSUER_STRATEGIES, "dqn": DQNAgent(PURSUER)}
+    pursuer_strategies = {**PURSUER_STRATEGIES, "dqn": DQNAgent(PURSUER), "neuro": GAPursuer(GA_PATH)}
     parser = argparse.ArgumentParser()
     parser.add_argument("-ne", "--evaders", type=int, default=1)
     parser.add_argument("-np", "--pursuers", type=int, default=2)
