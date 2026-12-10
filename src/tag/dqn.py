@@ -23,8 +23,9 @@ def downsample(n: int) -> int:
 
 
 class QNetwork(nn.Module):
-    def __init__(self, channels: int, size: int):
+    def __init__(self):
         super().__init__()
+        channels, size, _ = Arena().observe(0).shape
         out = downsample(downsample(size))
         self.net = nn.Sequential(
             nn.Conv2d(channels, 16, 3, padding=1),
@@ -85,15 +86,15 @@ def masked_q(net: QNetwork, obs: torch.Tensor, legal: torch.Tensor) -> torch.Ten
     return net(obs).masked_fill(~legal, float("-inf"))
 
 
-def usable(role: int, radius: int | None) -> bool:
+def usable(role: int) -> bool:
     path = Path(DQN_PATHS[role])
     if not path.exists():
         return False
     checkpoint = torch.load(path)
-    if checkpoint.get("role", "pursuer") != ROLE_NAMES[role] or checkpoint["radius"] != radius:
+    if checkpoint.get("role", "pursuer") != ROLE_NAMES[role]:
         return False
     try:  # weights from an older observation layout have other tensor shapes
-        QNetwork(*Arena().observe(0, radius).shape[:2]).load_state_dict(checkpoint["state_dict"])
+        QNetwork().load_state_dict(checkpoint["state_dict"])
     except RuntimeError:
         return False
     return True
@@ -113,7 +114,7 @@ class DQNAgent:
             checkpoint = torch.load(self.path)
             if checkpoint.get("role", "pursuer") != name:
                 raise SystemExit(f"{self.path} was trained for the {checkpoint.get('role', 'pursuer')} role, not {name}")
-            self.net = QNetwork(*obs.shape[:2])
+            self.net = QNetwork()
             try:
                 self.net.load_state_dict(checkpoint["state_dict"])
             except RuntimeError:
@@ -163,12 +164,11 @@ def train(
 ) -> QNetwork:
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
-    obs_shape = Arena(1, n_pursuers, seed).observe(0, radius).shape
-    net = QNetwork(*obs_shape[:2])
-    target = QNetwork(*obs_shape[:2])
+    net = QNetwork()
+    target = QNetwork()
     target.load_state_dict(net.state_dict())
     optimizer = torch.optim.Adam(net.parameters(), lr=lr)
-    buffer = ReplayBuffer(buffer_size, obs_shape)
+    buffer = ReplayBuffer(buffer_size, Arena().observe(0).shape)
     weights = {**REWARD_WEIGHTS[role], "novelty": novelty}
     captures, lengths, losses, updates, total_steps = [], [], [], 0, 0
 

@@ -24,10 +24,10 @@ def main() -> None:
     args = parser.parse_args()
 
     pursuers, evaders = dict(PURSUER_STRATEGIES), dict(EVADER_STRATEGIES)
-    # DQN weights only work with the role, radius and observation layout they were trained with; skip instead of crashing mid-run
-    if usable(PURSUER, args.radius):
+    # DQN weights only work with the role and observation layout they were trained with; skip instead of crashing mid-run
+    if usable(PURSUER):
         pursuers["dqn"] = DQNAgent(PURSUER)
-    if usable(EVADER, args.radius):
+    if usable(EVADER):
         evaders["dqn"] = DQNAgent(EVADER)
 
     # same seed range for every cell (common random numbers), so cells are directly comparable

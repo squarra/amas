@@ -48,6 +48,6 @@ uv run tag-train                   # DQN pursuer vs greedy evader, 2000 episodes
 ```
 
 Weights are not in git. Download `dqn_pursuer.pt` from "universe link" into the repo root.
-A model only works with the radius (`-r`) it was trained with.
+A model runs with any radius (`-r`), not only the one it was trained with.
 
 Training uses 2 pursuers by default, same as play and leaderboard.
