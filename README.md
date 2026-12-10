@@ -13,12 +13,11 @@ uv sync
 | Role    | Name     | Description                                        |
 | ------- | -------- | -------------------------------------------------- |
 | evader  | `random` | random legal move                                  |
-| evader  | `greedy` | maximizes distance to nearest visible pursuer      |
+| evader  | `greedy` | maximizes distance around walls to nearest pursuer |
 | evader  | `genetic`| genetic algorithm evolves a 5-move escape plan     |
 | evader  | `dqn`    | Deep Q-Network, needs `dqn_evader.pt` (see below)  |
 | pursuer | `random` | random legal move                                  |
-| pursuer | `greedy` | minimizes distance to nearest visible evader       |
-| pursuer | `astar`  | A* to the nearest visible evader                   |
+| pursuer | `greedy` | minimizes distance around walls to nearest evader  |
 | pursuer | `genetic`| genetic algorithm evolves a 5-move chase plan      |
 | pursuer | `dqn`    | Deep Q-Network, needs `dqn_pursuer.pt` (see below) |
 
@@ -26,7 +25,7 @@ uv sync
 
 ```bash
 uv run tag                         # watch greedy vs greedy
-uv run tag -p astar -e greedy      # pick strategies
+uv run tag -p genetic -e greedy    # pick strategies
 uv run tag -p dqn -n 200           # headless: capture rate + mean steps over 200 episodes
 ```
 

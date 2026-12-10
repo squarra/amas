@@ -1,9 +1,9 @@
-import heapq
+from collections import deque
 from collections.abc import Callable
 
 import numpy as np
 
-from tag.arena import MOVES, OPPONENTS, SELF, STAY, WALLS, is_free
+from tag.arena import MOVES, OPPONENTS, SELF, WALLS, is_free
 
 type Strategy = Callable[[np.ndarray, np.random.Generator], int]
 
@@ -15,22 +15,36 @@ def own_cell(obs: np.ndarray) -> np.ndarray:
 def legal_actions(obs: np.ndarray) -> list[int]:
     return [a for a, move in enumerate(MOVES) if is_free(obs[WALLS], *(own_cell(obs) + move))]
 
+# def distance_map(obs: np.ndarray) -> np.ndarray:
+#     """manhatten distance"""
+#     rows, cols = np.indices(obs[WALLS].shape)
+#     opponents = np.argwhere(obs[OPPONENTS])
+#     return (np.abs(rows - opponents[:, 0, None, None]) + np.abs(cols - opponents[:, 1, None, None])).min(axis=0)
 
-def nearest_distance(cell: np.ndarray, others: np.ndarray) -> int:
-    return int(np.abs(others - cell).sum(axis=1).min())
+def distance_map(obs: np.ndarray) -> np.ndarray:
+    """shortest path, taking walls into account"""
+    walls, opponents = obs[WALLS], np.argwhere(obs[OPPONENTS])
+    dist = np.full(walls.shape, walls.size)  # unreachable cells: farther than any path
+    dist[*opponents.T] = 0
+    queue = deque(map(tuple, opponents))
+    while queue:
+        cell = queue.popleft()
+        for move in MOVES[1:]:
+            neighbour = tuple(cell + move)
+            if is_free(walls, *neighbour) and dist[neighbour] > dist[cell] + 1:
+                dist[neighbour] = dist[cell] + 1
+                queue.append(neighbour)
+    return dist
 
 
 def random_strategy(obs: np.ndarray, rng: np.random.Generator) -> int:
-    """Choose one legal action at random, including staying in place."""
     return int(rng.choice(legal_actions(obs)))
 
 
 def greedy(obs: np.ndarray, rng: np.random.Generator, sign: int) -> int:
-    opponents = np.argwhere(obs[OPPONENTS])
-    if len(opponents) == 0:
-        return random_strategy(obs, rng)
+    distance = distance_map(obs)
     actions = legal_actions(obs)
-    scores = [sign * nearest_distance(own_cell(obs) + MOVES[a], opponents) for a in actions]
+    scores = [sign * distance[*(own_cell(obs) + MOVES[a])] for a in actions]
     best = [a for a, s in zip(actions, scores) if s == max(scores)]
     return int(rng.choice(best))
 
@@ -43,47 +57,10 @@ def greedy_evader(obs: np.ndarray, rng: np.random.Generator) -> int:
     return greedy(obs, rng, 1)
 
 
-def astar_pursuer(obs: np.ndarray, rng: np.random.Generator) -> int:
-    """Find a shortest route to a cell next to a visible evader and return its first action."""
-    evaders = np.argwhere(obs[OPPONENTS])
-    if len(evaders) == 0:
-        return random_strategy(obs, rng)
-    start = tuple(own_cell(obs))
-
-    def heuristic(cell):
-        # Capture happens at distance <= 1, so stop one cell before the evader.
-        return max(0, nearest_distance(np.array(cell), evaders) - 1)
-
-    # Entries contain: estimated total cost, travelled cost, cell, first action.
-    frontier = [(heuristic(start), 0, start, STAY)]
-    costs = {start: 0}
-    closest = (heuristic(start), STAY)
-    while frontier:
-        _, cost, cell, first_action = heapq.heappop(frontier)
-        if cost != costs[cell]:
-            continue
-        if heuristic(cell) == 0:
-            return first_action
-        closest = min(closest, (heuristic(cell), first_action))
-        for action, move in enumerate(MOVES):
-            if action == STAY:
-                continue
-            next_cell = (cell[0] + move[0], cell[1] + move[1])
-            if not is_free(obs[WALLS], *next_cell):
-                continue
-            new_cost = cost + 1
-            if new_cost < costs.get(next_cell, float("inf")):
-                costs[next_cell] = new_cost
-                first = action if cell == start else first_action
-                priority = new_cost + heuristic(next_cell)
-                heapq.heappush(frontier, (priority, new_cost, next_cell, first))
-    return closest[1]  # No route: head for the reachable cell closest to an evader.
-
-
 def genetic(obs: np.ndarray, rng: np.random.Generator, sign: int) -> int:
-    opponents = np.argwhere(obs[OPPONENTS])
-    if len(opponents) == 0:
+    if not obs[OPPONENTS].any():
         return random_strategy(obs, rng)
+    distance = distance_map(obs)
     p_size, generations, length, mutation = 15, 10, 5, 0.1
 
     def fitness(plan: np.ndarray) -> int:
@@ -91,7 +68,7 @@ def genetic(obs: np.ndarray, rng: np.random.Generator, sign: int) -> int:
         for action in plan:
             if is_free(obs[WALLS], *(position + MOVES[action])):
                 position = position + MOVES[action]
-            score += sign * nearest_distance(position, opponents)  # evaders (+1) maximise distance, pursuers (-1) minimise it
+            score += sign * distance[*position]  # evaders (+1) maximise distance, pursuers (-1) minimise it
         return score
 
     def tournament(scores: list[int]) -> np.ndarray:
@@ -120,4 +97,4 @@ def genetic_pursuer(obs: np.ndarray, rng: np.random.Generator) -> int:
 
 
 EVADER_STRATEGIES: dict[str, Strategy] = {"random": random_strategy, "greedy": greedy_evader, "genetic": genetic_evader}
-PURSUER_STRATEGIES: dict[str, Strategy] = {"random": random_strategy, "greedy": greedy_pursuer, "astar": astar_pursuer, "genetic": genetic_pursuer}
+PURSUER_STRATEGIES: dict[str, Strategy] = {"random": random_strategy, "greedy": greedy_pursuer, "genetic": genetic_pursuer}
