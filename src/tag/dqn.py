@@ -25,7 +25,6 @@ def downsample(n: int) -> int:
 class QNetwork(nn.Module):
     def __init__(self, channels: int, size: int):
         super().__init__()
-        self.channels = channels
         out = downsample(downsample(size))
         self.net = nn.Sequential(
             nn.Conv2d(channels, 16, 3, padding=1),
@@ -91,11 +90,13 @@ def usable(role: int, radius: int | None) -> bool:
     if not path.exists():
         return False
     checkpoint = torch.load(path)
-    return (
-        checkpoint.get("role", "pursuer") == ROLE_NAMES[role]
-        and checkpoint["radius"] == radius
-        and checkpoint.get("channels", 3) == Arena().observe(0, radius).shape[0]
-    )
+    if checkpoint.get("role", "pursuer") != ROLE_NAMES[role] or checkpoint["radius"] != radius:
+        return False
+    try:  # weights from an older observation layout have other tensor shapes
+        QNetwork(*Arena().observe(0, radius).shape[:2]).load_state_dict(checkpoint["state_dict"])
+    except RuntimeError:
+        return False
+    return True
 
 
 class DQNAgent:
@@ -112,13 +113,11 @@ class DQNAgent:
             checkpoint = torch.load(self.path)
             if checkpoint.get("role", "pursuer") != name:
                 raise SystemExit(f"{self.path} was trained for the {checkpoint.get('role', 'pursuer')} role, not {name}")
-            if checkpoint.get("channels", 3) != obs.shape[0]:
-                raise SystemExit(f"{self.path} was trained with {checkpoint.get('channels', 3)} observation channels, retrain with tag-train")
             self.net = QNetwork(*obs.shape[:2])
             try:
                 self.net.load_state_dict(checkpoint["state_dict"])
             except RuntimeError:
-                raise SystemExit(f"{self.path} was trained with radius {checkpoint['radius']}, run with the same radius")
+                raise SystemExit(f"{self.path} was trained with an older observation layout, retrain with tag-train")
             self.net.eval()
         with torch.no_grad():
             q = masked_q(self.net, torch.from_numpy(obs[None]), torch.from_numpy(legal_mask(obs)[None]))
@@ -254,6 +253,6 @@ def main() -> None:
         radius=args.radius,
         novelty=args.novelty,
     )
-    checkpoint = {"state_dict": net.state_dict(), "role": args.role, "radius": args.radius, "channels": net.channels, "novelty": args.novelty}
+    checkpoint = {"state_dict": net.state_dict(), "role": args.role, "radius": args.radius, "novelty": args.novelty}
     torch.save(checkpoint, out)
     print(f"saved {out}")

@@ -24,7 +24,7 @@ def main() -> None:
     args = parser.parse_args()
 
     pursuers, evaders = dict(PURSUER_STRATEGIES), dict(EVADER_STRATEGIES)
-    # DQN weights only work with the role, radius and observation channels they were trained with; skip instead of crashing mid-run
+    # DQN weights only work with the role, radius and observation layout they were trained with; skip instead of crashing mid-run
     if usable(PURSUER, args.radius):
         pursuers["dqn"] = DQNAgent(PURSUER)
     if usable(EVADER, args.radius):
