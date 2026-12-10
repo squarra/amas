@@ -16,9 +16,11 @@ uv sync
 | evader  | `greedy` | maximizes distance around walls to nearest pursuer |
 | evader  | `genetic`| genetic algorithm evolves a 5-move escape plan     |
 | evader  | `dqn`    | Deep Q-Network, needs `dqn_evader.pt` (see below)  |
+| evader  | `minimax`| alpha-beta search, 1 round ahead, maximizes distance around walls |
 | pursuer | `random` | random legal move                                  |
 | pursuer | `greedy` | minimizes distance around walls to nearest evader  |
 | pursuer | `genetic`| genetic algorithm evolves a 5-move chase plan      |
+| pursuer | `minimax`| alpha-beta search, 1 round ahead, minimizes distance around walls |
 | pursuer | `dqn`    | Deep Q-Network, needs `dqn_pursuer.pt` (see below) |
 
 ## Run

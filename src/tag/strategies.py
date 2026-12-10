@@ -1,9 +1,10 @@
 from collections import deque
 from collections.abc import Callable
+from functools import cache
 
 import numpy as np
 
-from tag.arena import MOVES, OPPONENTS, SELF, WALLS, is_free
+from tag.arena import MOVES, OPPONENTS, SELF, STAY, TEAM, WALLS, is_free
 
 type Strategy = Callable[[np.ndarray, np.random.Generator], int]
 
@@ -15,11 +16,13 @@ def own_cell(obs: np.ndarray) -> np.ndarray:
 def legal_actions(obs: np.ndarray) -> list[int]:
     return [a for a, move in enumerate(MOVES) if is_free(obs[WALLS], *(own_cell(obs) + move))]
 
+
 # def distance_map(obs: np.ndarray) -> np.ndarray:
 #     """manhatten distance"""
 #     rows, cols = np.indices(obs[WALLS].shape)
 #     opponents = np.argwhere(obs[OPPONENTS])
 #     return (np.abs(rows - opponents[:, 0, None, None]) + np.abs(cols - opponents[:, 1, None, None])).min(axis=0)
+
 
 def distance_map(obs: np.ndarray) -> np.ndarray:
     """shortest path, taking walls into account"""
@@ -96,5 +99,71 @@ def genetic_pursuer(obs: np.ndarray, rng: np.random.Generator) -> int:
     return genetic(obs, rng, -1)
 
 
-EVADER_STRATEGIES: dict[str, Strategy] = {"random": random_strategy, "greedy": greedy_evader, "genetic": genetic_evader}
-PURSUER_STRATEGIES: dict[str, Strategy] = {"random": random_strategy, "greedy": greedy_pursuer, "genetic": genetic_pursuer}
+def minimax(obs: np.ndarray, rng: np.random.Generator, sign: int, depth: int = 1) -> int:
+    opponents = np.argwhere(obs[OPPONENTS])
+    if len(opponents) == 0:
+        return random_strategy(obs, rng)
+    walls = obs[WALLS] | (obs[TEAM] & ~obs[SELF])  # teammates stay put, so they block like walls
+
+    def actions(cells: np.ndarray, i: int) -> list[int]:
+        return [
+            a
+            for a, move in enumerate(MOVES)
+            if a == STAY or (is_free(walls, *(cells[i] + move)) and not (cells == cells[i] + move).all(axis=1).any())
+        ]
+
+    def after(cells: np.ndarray, i: int, action: int) -> np.ndarray:
+        cells = cells.copy()
+        cells[i] += MOVES[action]
+        return cells
+
+    @cache
+    def distances_to(cell: tuple) -> np.ndarray:
+        """distance_map as if the only opponent stood on cell; cached because the search revisits cells."""
+        view = obs.copy()
+        view[OPPONENTS] = False
+        view[OPPONENTS, *cell] = True
+        return distance_map(view)
+
+    def search(cells: np.ndarray, i: int, depth: int, alpha: float, beta: float) -> float:
+        """Value for me (cells[0]) when agent i moves next; I maximize, opponents minimize."""
+        distance = min(distances_to(tuple(cell))[*cells[0]] for cell in cells[1:])
+        if distance <= 1:
+            return -sign * (1000 + depth)
+        if depth == 0:
+            return sign * distance
+        following = (i + 1) % len(cells)
+        for a in actions(cells, i):
+            value = search(after(cells, i, a), following, depth - (following == 0), alpha, beta)
+            if i == 0:
+                alpha = max(alpha, value)
+            else:
+                beta = min(beta, value)
+            if alpha >= beta:
+                break
+        return alpha if i == 0 else beta
+
+    cells = np.vstack([own_cell(obs), opponents])
+    best, alpha = STAY, -np.inf
+    for a in rng.permutation(actions(cells, 0)):  # shuffled so ties are broken randomly
+        value = search(after(cells, 0, a), 1, depth, alpha, np.inf)
+        if value > alpha:
+            best, alpha = int(a), value
+    return best
+
+
+def minimax_evader(obs: np.ndarray, rng: np.random.Generator) -> int:
+    return minimax(obs, rng, 1)
+
+
+def minimax_pursuer(obs: np.ndarray, rng: np.random.Generator) -> int:
+    return minimax(obs, rng, -1)
+
+
+EVADER_STRATEGIES: dict[str, Strategy] = {"random": random_strategy, "greedy": greedy_evader, "genetic": genetic_evader, "minimax": minimax_evader}
+PURSUER_STRATEGIES: dict[str, Strategy] = {
+    "random": random_strategy,
+    "greedy": greedy_pursuer,
+    "genetic": genetic_pursuer,
+    "minimax": minimax_pursuer,
+}
