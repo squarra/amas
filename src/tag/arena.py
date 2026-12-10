@@ -3,7 +3,7 @@ from itertools import combinations
 import numpy as np
 
 EVADER, PURSUER = 0, 1
-WALLS, TEAMMATES, OPPONENTS, VISITED = range(4)
+WALLS, SELF, TEAM, OPPONENTS, VISITED = range(5)
 STAY, UP, DOWN, LEFT, RIGHT = range(5)
 MOVES = np.array([(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)])
 
@@ -36,7 +36,6 @@ class Arena:
         self.roles = np.array([EVADER] * n_evaders + [PURSUER] * n_pursuers)
         self.n_agents = len(self.roles)
         self.rng = np.random.default_rng(seed)
-        self.padded_walls = {}
 
         free = np.argwhere(~self.walls)
         while True:
@@ -56,26 +55,17 @@ class Arena:
         return self.positions[self.roles == PURSUER]
 
     def observe(self, agent: int, radius: int | None = None) -> np.ndarray:
-        if radius is None:
-            radius = max(self.walls.shape) - 1
-        size = 2 * radius + 1
-        obs = np.zeros((4, size, size), dtype=bool)
-        r, c = self.positions[agent]
-        if radius not in self.padded_walls:
-            self.padded_walls[radius] = np.pad(self.walls, radius, constant_values=True)
-        obs[WALLS] = self.padded_walls[radius][r : r + size, c : c + size]
-        team = self.positions[self.roles == self.roles[agent]]
-        for j, pos in enumerate(self.positions):
-            dr, dc = pos - self.positions[agent]
-            if j == agent:
-                continue
-            if self.roles[j] == self.roles[agent]:
-                if max(abs(dr), abs(dc)) <= radius:
-                    obs[TEAMMATES, dr + radius, dc + radius] = True
-            elif np.abs(team - pos).max(axis=1).min() <= radius:
-                # shared vision: opponents seen by any teammate, clamped to the window edge if out of own view
-                obs[OPPONENTS, np.clip(dr, -radius, radius) + radius, np.clip(dc, -radius, radius) + radius] = True
-        obs[VISITED] = np.pad(self.visits[self.roles[agent]] > 0, radius)[r : r + size, c : c + size]
+        role = self.roles[agent]
+        team = self.positions[self.roles == role]
+        opponents = self.positions[self.roles != role]
+        if radius is not None:  # keep opponents within radius (Chebyshev) of any team member
+            opponents = opponents[np.abs(opponents[:, None] - team).max(axis=2).min(axis=1) <= radius]
+        obs = np.zeros((5, *self.walls.shape), dtype=bool)
+        obs[WALLS] = self.walls
+        obs[SELF, *self.positions[agent]] = True
+        obs[TEAM, *team.T] = True
+        obs[OPPONENTS, *opponents.T] = True
+        obs[VISITED] = self.visits[role] > 0
         return obs
 
     def caught(self) -> bool:

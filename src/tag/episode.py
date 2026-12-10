@@ -26,10 +26,11 @@ def run_episode(arena: Arena, strategies: dict, max_steps: int, radius: int | No
 
 def evaluate(
     strategies: dict, episodes: int, n_evaders: int, n_pursuers: int, seed: int, max_steps: int, radius: int | None = None
-) -> tuple[float, float]:
+) -> tuple[np.ndarray, np.ndarray]:
+    """Play one episode per seed; return whether each was a capture and how many steps it took."""
     caught, steps = [], []
     for s in range(seed, seed + episodes):
         arena = Arena(n_evaders, n_pursuers, s)
         steps.append(run_episode(arena, strategies, max_steps, radius))
         caught.append(arena.caught())
-    return float(np.mean(caught)), float(np.mean(steps))
+    return np.array(caught), np.array(steps)

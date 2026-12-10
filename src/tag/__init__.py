@@ -16,8 +16,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("-ne", "--evaders", type=int, default=1)
     parser.add_argument("-np", "--pursuers", type=int, default=2)
-    parser.add_argument("-e", "--evader", choices=evader_strategies, default="random")
-    parser.add_argument("-p", "--pursuer", choices=pursuer_strategies, default="random")
+    parser.add_argument("-e", "--evader", choices=evader_strategies, default="greedy")
+    parser.add_argument("-p", "--pursuer", choices=pursuer_strategies, default="greedy")
     parser.add_argument("-s", "--seed", type=int, default=0)
     parser.add_argument("-f", "--fps", type=int, default=8)
     parser.add_argument("-r", "--radius", type=int)
@@ -27,8 +27,8 @@ def main() -> None:
 
     strategies = {EVADER: evader_strategies[args.evader], PURSUER: pursuer_strategies[args.pursuer]}
     if args.episodes:
-        rate, mean_steps = evaluate(strategies, args.episodes, args.evaders, args.pursuers, args.seed, args.max_steps, args.radius)
-        print(f"capture rate {rate:.0%}, mean steps {mean_steps:.1f}")
+        caught, steps = evaluate(strategies, args.episodes, args.evaders, args.pursuers, args.seed, args.max_steps, args.radius)
+        print(f"capture rate {caught.mean():.0%}, mean steps {steps.mean():.1f}")
         return
 
     arena = Arena(args.evaders, args.pursuers, args.seed)
