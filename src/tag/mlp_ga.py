@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn.utils import parameters_to_vector, vector_to_parameters
 
 from tag.arena import EVADER, MOVES, OPPONENTS, PURSUER, SELF, TEAM, WALLS, Arena
+from tag.episode import play_round
 from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES, legal_actions, random_strategy
 
 GA_PATH = "ga_pursuer.pt"
@@ -56,17 +57,11 @@ def choose_move(net: MLP, obs: np.ndarray, rng: np.random.Generator) -> int:
 def play(net: MLP, learner, opponent_strategy, seed: int, n_pursuers: int, max_steps: int, radius: int) -> float:
 
     arena = Arena(1, n_pursuers, seed)
+    strategies = {learner: lambda obs, rng: choose_move(net, obs, rng), 1 - learner: opponent_strategy}
     steps = 0
     total_distance = 0
     while not arena.caught() and steps < max_steps:
-        actions = []
-        for i, role in enumerate(arena.roles):
-            obs = arena.observe(i, radius)
-            if role == learner:
-                actions.append(choose_move(net, obs, arena.rng))
-            else:
-                actions.append(opponent_strategy(obs, arena.rng))
-        arena.step(actions)
+        play_round(arena, strategies, radius)
         steps += 1
         total_distance += min(np.abs(p - arena.evaders[0]).sum() for p in arena.pursuers)
 

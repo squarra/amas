@@ -1,5 +1,3 @@
-from itertools import combinations
-
 import numpy as np
 
 EVADER, PURSUER = 0, 1
@@ -71,25 +69,8 @@ class Arena:
     def caught(self) -> bool:
         return any(np.abs(e - p).sum() <= 1 for e in self.evaders for p in self.pursuers)
 
-    def step(self, actions: list[int]) -> None:
-        old = self.positions
-        new = old + MOVES[actions]
-
-        for i in range(self.n_agents):
-            if not is_free(self.walls, *new[i]):
-                new[i] = old[i]
-
-        changed = True
-        while changed:
-            changed = False
-            for i, j in combinations(range(self.n_agents), 2):
-                same_cell = (new[i] == new[j]).all()
-                swap = (new[i] == old[j]).all() and (new[j] == old[i]).all()
-                if same_cell or swap:
-                    for k in (i, j):
-                        if (new[k] != old[k]).any():
-                            new[k] = old[k]
-                            changed = True
-
-        self.positions = new
-        np.add.at(self.visits, (self.roles, *new.T), 1)
+    def step(self, agent: int, action: int) -> None:
+        target = self.positions[agent] + MOVES[action]
+        if is_free(self.walls, *target) and not (self.positions == target).all(axis=1).any():
+            self.positions[agent] = target
+        self.visits[self.roles[agent], *self.positions[agent]] += 1

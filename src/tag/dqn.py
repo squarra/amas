@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from tag.arena import EVADER, MOVES, PURSUER, Arena
-from tag.episode import select_actions
+from tag.episode import play_round
 from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES, legal_actions
 
 REWARD_WEIGHTS = {
@@ -173,11 +173,13 @@ def train(
     captures, lengths, losses, updates, total_steps = [], [], [], 0, 0
 
     def agent(obs: np.ndarray, _) -> int:
-        seen.append(obs)
         if rng.random() < eps:
-            return int(rng.choice(legal_actions(obs)))
-        with torch.no_grad():
-            return int(masked_q(net, torch.from_numpy(obs[None]), torch.from_numpy(legal_mask(obs)[None])).argmax())
+            action = int(rng.choice(legal_actions(obs)))
+        else:
+            with torch.no_grad():
+                action = int(masked_q(net, torch.from_numpy(obs[None]), torch.from_numpy(legal_mask(obs)[None])).argmax())
+        turns.append((obs, action))
+        return action
 
     for episode in range(episodes):
         eps = max(eps_end, 1 - episode / (0.6 * episodes))
@@ -186,21 +188,17 @@ def train(
 
         steps = 0
         while not arena.caught() and steps < max_steps:
-            seen = []
-            actions = select_actions(arena, {role: agent, 1 - role: opponent}, radius)
-            observations = dict(zip(learners, seen))
-
-            before = arena.positions.copy()
-            arena.step(actions)
+            turns, before = [], arena.positions.copy()
+            play_round(arena, {role: agent, 1 - role: opponent}, radius)
             steps += 1
             total_steps += 1
             captured = arena.caught()
-            for i in learners:
+            for i, (obs, action) in zip(learners, turns):
                 cell = tuple(arena.positions[i])
                 moved = cell != tuple(before[i])
                 r = reward(captured, 1 / np.sqrt(arena.visits[role][cell]) if moved else 0.0, weights)
                 next_obs = arena.observe(i, radius)
-                buffer.add(observations[i], actions[i], r, next_obs, captured, legal_mask(next_obs))
+                buffer.add(obs, action, r, next_obs, captured, legal_mask(next_obs))
 
             if len(buffer) >= warmup and total_steps % train_every == 0:
                 losses.append(update(net, target, optimizer, buffer.sample(batch_size, rng), gamma))

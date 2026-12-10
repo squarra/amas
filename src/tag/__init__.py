@@ -4,7 +4,7 @@ import pygame
 
 from tag.arena import EVADER, PURSUER, Arena
 from tag.dqn import DQNAgent
-from tag.episode import evaluate, select_actions
+from tag.episode import evaluate, play_turn
 from tag.mlp_ga import GA_PATH, GAPursuer
 from tag.render import CELL, draw
 from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES
@@ -39,7 +39,7 @@ def main() -> None:
     clock = pygame.time.Clock()
     font = pygame.font.SysFont(None, 24)
 
-    steps = 0
+    steps, team = 0, EVADER
     running = True
     while running:
         for event in pygame.event.get():
@@ -47,8 +47,9 @@ def main() -> None:
                 running = False
 
         if not arena.caught() and steps < args.max_steps:
-            arena.step(select_actions(arena, strategies, args.radius))
-            steps += 1
+            play_turn(arena, team, strategies[team], args.radius)  # one team per frame, so the turns are visible
+            steps += team == PURSUER
+            team = 1 - team
 
         draw(screen, arena, args.radius)
         screen.blit(font.render(f"{args.evader} vs {args.pursuer}", True, "black", "white"), (4, 4))
