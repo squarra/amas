@@ -32,10 +32,13 @@ uv run tag -p dqn -n 200           # headless: capture rate + mean steps over 20
 
 ```bash
 uv run tag-leaderboard -n 100
+uv run tag-plot                    # figures from the last leaderboard run, into plots/
 ```
 
 The leaderboard ranks pursuers by mean capture rate (±95% CI per cell, mean steps in brackets)
 and shows each strategy's worst-case (maximin) score. It takes the same options as `tag` below.
+It writes `results.md` and `results.csv` (one row per episode). `tag-plot` reads the CSV and draws
+a capture-rate heatmap and survival curves (share of evaders still free after each step).
 
 Options: `-ne/-np` number of evaders/pursuers, `-r` view radius (default: full map),
 `-s` seed, `-f` fps, `-m` max steps. Esc quits.

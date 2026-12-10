@@ -1,4 +1,5 @@
 import argparse
+import csv
 from pathlib import Path
 
 import numpy as np
@@ -33,10 +34,13 @@ def main() -> None:
     # same seed range for every cell (common random numbers), so cells are directly comparable
     rates = np.zeros((len(pursuers), len(evaders)))
     steps = rates.copy()
-    for i, pursuer in enumerate(pursuers.values()):
-        for j, evader in enumerate(evaders.values()):
+    episodes = [("pursuer", "evader", "seed", "caught", "steps")]
+    for i, (p_name, pursuer) in enumerate(pursuers.items()):
+        for j, (e_name, evader) in enumerate(evaders.items()):
             strategies = {PURSUER: pursuer, EVADER: evader}
-            rates[i, j], steps[i, j] = evaluate(strategies, args.episodes, args.evaders, args.pursuers, args.seed, args.max_steps, args.radius)
+            caught, n_steps = evaluate(strategies, args.episodes, args.evaders, args.pursuers, args.seed, args.max_steps, args.radius)
+            rates[i, j], steps[i, j] = caught.mean(), n_steps.mean()
+            episodes += [(p_name, e_name, args.seed + k, int(c), int(s)) for k, (c, s) in enumerate(zip(caught, n_steps))]
 
     p_names, e_names = list(pursuers), list(evaders)
     out = [
@@ -60,3 +64,5 @@ def main() -> None:
     text = "\n".join(out)
     print(text)
     Path("results.md").write_text(text + "\n")
+    with open("results.csv", "w", newline="") as f:  # one row per episode, for tag-plot
+        csv.writer(f).writerows(episodes)

@@ -27,8 +27,8 @@ def main() -> None:
 
     strategies = {EVADER: evader_strategies[args.evader], PURSUER: pursuer_strategies[args.pursuer]}
     if args.episodes:
-        rate, mean_steps = evaluate(strategies, args.episodes, args.evaders, args.pursuers, args.seed, args.max_steps, args.radius)
-        print(f"capture rate {rate:.0%}, mean steps {mean_steps:.1f}")
+        caught, steps = evaluate(strategies, args.episodes, args.evaders, args.pursuers, args.seed, args.max_steps, args.radius)
+        print(f"capture rate {caught.mean():.0%}, mean steps {steps.mean():.1f}")
         return
 
     arena = Arena(args.evaders, args.pursuers, args.seed)
