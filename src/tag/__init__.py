@@ -11,7 +11,7 @@ from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES
 
 
 def main() -> None:
-    evader_strategies = {**EVADER_STRATEGIES, "dqn": DQNAgent(EVADER),"neuro": GAPursuer(GA_EVADER_PATH)}
+    evader_strategies = {**EVADER_STRATEGIES, "dqn": DQNAgent(EVADER), "neuro": GAPursuer(GA_EVADER_PATH)}
     pursuer_strategies = {**PURSUER_STRATEGIES, "dqn": DQNAgent(PURSUER), "neuro": GAPursuer(GA_PATH)}
     parser = argparse.ArgumentParser()
     parser.add_argument("-ne", "--evaders", type=int, default=1)

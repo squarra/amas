@@ -14,6 +14,7 @@ GA_EVADER_PATH = "ga_evader.pt"
 
 OPP_FEATURES = 7  # per opponent: dr, dc, visible, seen_by_me, nearest teammate -> opponent (dr, dc), free exits / 4
 
+
 class MLP(nn.Module):
     def __init__(self, n_input: int, hidden: tuple[int, ...] = (32,)):
         super().__init__()
@@ -81,17 +82,19 @@ def reduced_input(obs: np.ndarray, n_mates: int, n_opps: int, radius: int | None
 
     return np.concatenate([np.ravel(f) for f in feats]).astype(np.float32)
 
+
 def choose_move(net: MLP, obs: np.ndarray, rng: np.random.Generator, n_mates: int, n_opps: int, radius: int | None) -> int:
-     """No opponent seen by me or a teammate: random legal move (existing mechanism).
+    """No opponent seen by me or a teammate: random legal move (existing mechanism).
     Otherwise the MLP gets the compact features and the legal move with the highest of its 5 scores is played."""
-     if not obs[OPPONENTS].any():
+    if not obs[OPPONENTS].any():
         return random_strategy(obs, rng)
-     with torch.no_grad():
+    with torch.no_grad():
         scores = net(torch.from_numpy(reduced_input(obs, n_mates, n_opps, radius))[None])[0]
         mask = torch.ones(len(MOVES), dtype=torch.bool)
         mask[legal_actions(obs)] = False
         scores[mask] = float("-inf")
-     return int(scores.argmax())
+    return int(scores.argmax())
+
 
 def escape_routes(arena: Arena) -> int:
     """Free neighbour cells of the evader (no wall, no agent): 4 = open field, 0 = surrounded."""
@@ -100,7 +103,19 @@ def escape_routes(arena: Arena) -> int:
     occupied[tuple(arena.positions.T)] = True
     return sum(is_free(occupied, *(evader + move)) for move in MOVES[1:])
 
-def play(net: MLP, learner, opponent_strategy, seed: int, n_pursuers: int, max_steps: int, radius: int,n_mates:int,n_opps:int,encircle:float,) -> float:
+
+def play(
+    net: MLP,
+    learner,
+    opponent_strategy,
+    seed: int,
+    n_pursuers: int,
+    max_steps: int,
+    radius: int,
+    n_mates: int,
+    n_opps: int,
+    encircle: float,
+) -> float:
 
     arena = Arena(1, n_pursuers, seed)
     steps = 0
@@ -109,11 +124,10 @@ def play(net: MLP, learner, opponent_strategy, seed: int, n_pursuers: int, max_s
     while not arena.caught() and steps < max_steps:
         actions = []
         for i, role in enumerate(arena.roles):
-            
             if role == learner:
-                actions.append(choose_move(net, arena.observe(i,radius), arena.rng,n_mates,n_opps,radius))
+                actions.append(choose_move(net, arena.observe(i, radius), arena.rng, n_mates, n_opps, radius))
             else:
-                actions.append(opponent_strategy(arena.observe(i,radius), arena.rng))
+                actions.append(opponent_strategy(arena.observe(i, radius), arena.rng))
         arena.step(actions)
         steps += 1
         total_distance += min(np.abs(p - arena.evaders[0]).sum() for p in arena.pursuers)
@@ -127,10 +141,9 @@ def play(net: MLP, learner, opponent_strategy, seed: int, n_pursuers: int, max_s
     if arena.caught():
         score = 100 + (max_steps - steps)
     else:
-        score= -total_distance / steps
+        score = -total_distance / steps
     # encircling reward: the fewer free exits the evader had on average, the better
     return score + encircle * total_blocked / steps
-
 
 
 def train(
@@ -165,7 +178,14 @@ def train(
     def fitness(chromosome: torch.Tensor, gen: int) -> float:
         vector_to_parameters(chromosome, net.parameters())
         # every MLP of the same generation plays the SAME maps (fair), maps change every generation
-        return float(np.mean([play(net, learner, opponent_strategy, seed + gen * games + g, n_pursuers, max_steps, radius, n_mates, n_opps, encircle) for g in range(games)]))
+        return float(
+            np.mean(
+                [
+                    play(net, learner, opponent_strategy, seed + gen * games + g, n_pursuers, max_steps, radius, n_mates, n_opps, encircle)
+                    for g in range(games)
+                ]
+            )
+        )
 
     def select_parent(scores, population):
         candidates = rng.choice(p_size, size=3, replace=False)
@@ -228,10 +248,10 @@ class GAAgent:
             self.net = MLP(checkpoint["n_inputs"], tuple(checkpoint["hidden"]))
             self.net.load_state_dict(checkpoint["state_dict"])
             self.net.eval()
-        return choose_move(self.net, obs, rng,self.n_mates,self.n_opps,self.radius)
+        return choose_move(self.net, obs, rng, self.n_mates, self.n_opps, self.radius)
 
 
-GAPursuer = GAAgent 
+GAPursuer = GAAgent
 
 
 def make_opponent(role, name: str):

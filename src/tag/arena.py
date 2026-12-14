@@ -3,7 +3,7 @@ from itertools import combinations
 import numpy as np
 
 EVADER, PURSUER = 0, 1
-#WALLS, TEAMMATES, OPPONENTS, VISITED = range(4)
+# WALLS, TEAMMATES, OPPONENTS, VISITED = range(4)
 WALLS, SELF, TEAM, OPPONENTS, VISITED = range(5)
 STAY, UP, DOWN, LEFT, RIGHT = range(5)
 MOVES = np.array([(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)])
@@ -37,7 +37,7 @@ class Arena:
         self.roles = np.array([EVADER] * n_evaders + [PURSUER] * n_pursuers)
         self.n_agents = len(self.roles)
         self.rng = np.random.default_rng(seed)
-        #self.padded_walls = {}
+        # self.padded_walls = {}
 
         free = np.argwhere(~self.walls)
         while True:
