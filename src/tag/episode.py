@@ -1,35 +1,34 @@
 import numpy as np
 
-from tag.arena import EVADER, MOVES, PURSUER, Arena, is_free
+from tag.arena import EVADER, PURSUER, Arena
 
 
-def select_actions(arena: Arena, strategies: dict, radius: int | None = None) -> list[int]:
-    real, actions = arena.positions, [0] * arena.n_agents
+def play_turn(arena: Arena, team: int, strategy, radius: int | None = None) -> None:
+    for i in np.flatnonzero(arena.roles == team):
+        arena.step(i, strategy(arena.observe(i, radius), arena.rng))
+
+
+def play_round(arena: Arena, strategies: dict, radius: int | None = None) -> None:
     for team in (EVADER, PURSUER):
-        arena.positions = real.copy()
-        for i in np.flatnonzero(arena.roles == team):
-            actions[i] = strategies[team](arena.observe(i, radius), arena.rng)
-            target = arena.positions[i] + MOVES[actions[i]]
-            if is_free(arena.walls, *target):
-                arena.positions[i] = target
-    arena.positions = real
-    return actions
+        if not arena.caught():
+            play_turn(arena, team, strategies[team], radius)
 
 
 def run_episode(arena: Arena, strategies: dict, max_steps: int, radius: int | None = None) -> int:
     steps = 0
     while not arena.caught() and steps < max_steps:
-        arena.step(select_actions(arena, strategies, radius))
+        play_round(arena, strategies, radius)
         steps += 1
     return steps
 
 
 def evaluate(
     strategies: dict, episodes: int, n_evaders: int, n_pursuers: int, seed: int, max_steps: int, radius: int | None = None
-) -> tuple[float, float]:
+) -> tuple[np.ndarray, np.ndarray]:
+    """Play one episode per seed; return whether each was a capture and how many steps it took."""
     caught, steps = [], []
     for s in range(seed, seed + episodes):
         arena = Arena(n_evaders, n_pursuers, s)
         steps.append(run_episode(arena, strategies, max_steps, radius))
         caught.append(arena.caught())
-    return float(np.mean(caught)), float(np.mean(steps))
+    return np.array(caught), np.array(steps)

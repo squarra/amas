@@ -6,132 +6,80 @@ import torch
 from torch import nn
 from torch.nn.utils import parameters_to_vector, vector_to_parameters
 
-from tag.arena import EVADER, MOVES, OPPONENTS, PURSUER, SELF, TEAM, VISITED, WALLS, Arena, is_free
+from tag.arena import EVADER, MOVES, OPPONENTS, PURSUER, SELF, TEAM, WALLS, Arena, is_free
+from tag.dqn import DQNAgent
+from tag.dqn import usable as dqn_usable
+from tag.episode import play_round
 from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES, legal_actions, random_strategy
 
 GA_PATH = "ga_pursuer.pt"
 GA_EVADER_PATH = "ga_evader.pt"
 
-OPP_FEATURES = 7  # per opponent: dr, dc, visible, seen_by_me, nearest teammate -> opponent (dr, dc), free exits / 4
-
 
 class MLP(nn.Module):
-    def __init__(self, n_input: int, hidden: tuple[int, ...] = (32,)):
+    def __init__(self, size: int, hidden: tuple[int, ...] = (8, 8), handcrafted: bool = False):
         super().__init__()
-        layers: list[nn.Module] = []
-        in_features = n_input
+        layers: list[nn.Module] = [nn.Flatten()]
+        self.handcrafted = handcrafted
+        in_features = 13 if handcrafted else size * size  # ek hi grid: walls, teammates, opponents sab ek saath
         for h in hidden:
             layers += [nn.Linear(in_features, h), nn.ReLU()]
             in_features = h
         layers.append(nn.Linear(in_features, len(MOVES)))
         self.net = nn.Sequential(*layers)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x.float())
+    def forward(self, obs: torch.Tensor) -> torch.Tensor:
+        return self.net(obs.float())
 
 
-def team_sizes(learner, n_pursuers: int, n_evaders: int = 1) -> tuple[int, int]:
-    """How many teammates (without me) and how many opponents an agent of this role has."""
-    if learner == PURSUER:
-        return n_pursuers - 1, n_evaders
-    return n_evaders - 1, n_pursuers
+def reduced_input(obs: np.ndarray) -> np.ndarray:
+    grid = np.zeros(obs.shape[1:], dtype=np.float32)
+    grid[obs[WALLS] > 0] = -1.0
+    grid[obs[TEAM] & ~obs[SELF]] = -0.5
+    grid[obs[SELF]] = 0.5
+    grid[obs[OPPONENTS] > 0] = 1.0
+    return grid
 
 
-def feature_size(n_mates: int, n_opps: int) -> int:
-    # own position (2) + teammates (2 each) + opponents (7 each) + 4 directions x (free, visited)
-    return 2 + 2 * n_mates + OPP_FEATURES * n_opps + 8
+def handcrafted_input(obs: np.ndarray) -> np.ndarray:
+    """13 features: walls next to self, then offsets to the 2 nearest opponents and the nearest teammate."""
+    pos = np.argwhere(obs[SELF])[0]
+    scale = max(obs.shape[1:]) - 1
+    features = [float(not is_free(obs[WALLS], *(pos + move))) for move in MOVES[1:]]
+    for cells, count in ((obs[OPPONENTS], 2), (obs[TEAM] & ~obs[SELF], 1)):
+        offsets = sorted(np.argwhere(cells) - pos, key=lambda d: np.abs(d).sum())[:count]
+        for dr, dc in offsets:
+            features += [1.0, dr / scale, dc / scale]
+        features += [0.0, 0.0, 0.0] * (count - len(offsets))  # slot empty: agent not there or not seen
+    return np.asarray(features, dtype=np.float32)
 
 
-def reduced_input(obs: np.ndarray, n_mates: int, n_opps: int, radius: int | None) -> np.ndarray:
-    """Turns the whole-map observation (observe) into a short, fixed-size vector for the MLP."""
-    h, w = obs.shape[1:]
-    scale = np.array([h - 1, w - 1])
-    me = np.argwhere(obs[SELF])[0]
-    feats = [me / scale]
-
-    # teammates, nearest first, relative to me
-    mates_distance = np.argwhere(obs[TEAM] & ~obs[SELF])
-    mates_distance = mates_distance[np.abs(mates_distance - me).sum(1).argsort()]
-    for i in range(n_mates):
-        feats.append((mates_distance[i] - me) / scale if i < len(mates_distance) else np.zeros(2))
-
-    # opponents, nearest first. They are visible if they are within radius of me OR of a teammate (shared vision).
-    blocked = obs[WALLS] | obs[TEAM] | obs[OPPONENTS]
-    opponent_distance = np.argwhere(obs[OPPONENTS])
-    opponent_distance = opponent_distance[np.abs(opponent_distance - me).sum(1).argsort()]
-    for i in range(n_opps):
-        if i >= len(opponent_distance):
-            feats.append(np.zeros(OPP_FEATURES))  # nobody in my team sees this opponent
-            continue
-        opp = opponent_distance[i]
-        rel = opp - me
-        seen_by_me = radius is None or np.abs(rel).max() <= radius  # 0 = only a teammate sees it
-        if len(mates_distance):
-            near = mates_distance[np.abs(mates_distance - opp).sum(1).argmin()]  # teammate closest to the opponent
-            mate_to_opp = (opp - near) / scale
-        else:
-            mate_to_opp = np.zeros(2)
-        exits = sum(is_free(blocked, *(opp + move)) for move in MOVES[1:])  # 0 = completely surrounded
-        feats.append(np.concatenate([rel / scale, [1.0, float(seen_by_me)], mate_to_opp, [exits / 4]]))
-
-    # up, down, left, right: can I go there? has my team been there?
-    for move in MOVES[1:]:
-        rr, cc = me + move
-        inside = 0 <= rr < h and 0 <= cc < w
-        feats.append([float(inside and not obs[WALLS, rr, cc]), float(inside and obs[VISITED, rr, cc])])
-
-    return np.concatenate([np.ravel(f) for f in feats]).astype(np.float32)
+def legal_mask(obs: np.ndarray) -> np.ndarray:
+    mask = np.zeros(len(MOVES), dtype=bool)
+    mask[legal_actions(obs)] = True
+    return mask
 
 
-def choose_move(net: MLP, obs: np.ndarray, rng: np.random.Generator, n_mates: int, n_opps: int, radius: int | None) -> int:
-    """No opponent seen by me or a teammate: random legal move (existing mechanism).
-    Otherwise the MLP gets the compact features and the legal move with the highest of its 5 scores is played."""
+def choose_move(net: MLP, obs: np.ndarray, rng: np.random.Generator) -> int:
+    """obs will be given to MLP and 5 scores are returned for each move. evader or pursure will choose move with highest value."""
     if not obs[OPPONENTS].any():
         return random_strategy(obs, rng)
     with torch.no_grad():
-        scores = net(torch.from_numpy(reduced_input(obs, n_mates, n_opps, radius))[None])[0]
-        mask = torch.ones(len(MOVES), dtype=torch.bool)
-        mask[legal_actions(obs)] = False
-        scores[mask] = float("-inf")
+        scores = net(torch.from_numpy((handcrafted_input(obs) if net.handcrafted else reduced_input(obs))[None]))[0]
+    scores[~torch.from_numpy(legal_mask(obs))] = float("-inf")
     return int(scores.argmax())
 
 
-def escape_routes(arena: Arena) -> int:
-    """Free neighbour cells of the evader (no wall, no agent): 4 = open field, 0 = surrounded."""
-    evader = arena.evaders[0]
-    occupied = arena.walls.copy()
-    occupied[tuple(arena.positions.T)] = True
-    return sum(is_free(occupied, *(evader + move)) for move in MOVES[1:])
-
-
-def play(
-    net: MLP,
-    learner,
-    opponent_strategy,
-    seed: int,
-    n_pursuers: int,
-    max_steps: int,
-    radius: int,
-    n_mates: int,
-    n_opps: int,
-    encircle: float,
-) -> float:
+def play(net: MLP, learner, opponent_strategy, seed: int, n_pursuers: int, max_steps: int, radius: int) -> float:
 
     arena = Arena(1, n_pursuers, seed)
+    strategies = {learner: lambda obs, rng: choose_move(net, obs, rng), 1 - learner: opponent_strategy}
     steps = 0
     total_distance = 0
-    total_blocked = 0.0
     while not arena.caught() and steps < max_steps:
-        actions = []
-        for i, role in enumerate(arena.roles):
-            if role == learner:
-                actions.append(choose_move(net, arena.observe(i, radius), arena.rng, n_mates, n_opps, radius))
-            else:
-                actions.append(opponent_strategy(arena.observe(i, radius), arena.rng))
-        arena.step(actions)
+        play_round(arena, strategies, radius)
         steps += 1
         total_distance += min(np.abs(p - arena.evaders[0]).sum() for p in arena.pursuers)
-        total_blocked += 1 - escape_routes(arena) / 4
 
     if learner == EVADER:
         if arena.caught():
@@ -139,53 +87,54 @@ def play(
         return max_steps + total_distance / steps  # bach gaya: hamesha pakray jaane se behtar, aur jitna door raha utna achha
 
     if arena.caught():
-        score = 100 + (max_steps - steps)
-    else:
-        score = -total_distance / steps
-    # encircling reward: the fewer free exits the evader had on average, the better
-    return score + encircle * total_blocked / steps
+        return 100 + (max_steps - steps)
+
+    return -total_distance / steps
 
 
 def train(
     learner,
     opponent_strategy,
-    evader_strategy,
     p_size: int = 50,  # population
     generations: int = 1000,  # no of generations
     games: int = 10,  # rounds of game
     mutation: float = 0.05,  # mutation %
     sigma: float = 0.1,  # noise factor
     elites: int = 2,  # copy of best MLP
-    hidden: tuple[int, ...] = (32,),
-    n_pursuers: int = 3,
+    hidden: tuple[int, ...] = (8, 8),
+    n_pursuers: int = 2,
     max_steps: int = 200,
     radius: int = 3,
-    encircle: float = 5.0,  # weight of the encircling reward (pursuer only)
     seed: int = 0,
+    mixed: bool = False,  # rotate through every opponent instead of only opponent_strategy
+    handcrafted: bool = False,
 ) -> MLP:
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
-    n_mates, n_opps = team_sizes(learner, n_pursuers)
-    n_inputs = feature_size(n_mates, n_opps)
-    net = MLP(n_inputs, hidden)  # one MLP "body"; we swap different weights (chromosomes) into it
+    size = Arena().observe(0).shape[1]
+    net = MLP(size, hidden, handcrafted)  # one MLP "body"; we swap different weights (chromosomes) into it
     c_length = len(parameters_to_vector(net.parameters()))  # length of chromosome = number of weights
-    print(f"training {'evader' if learner == EVADER else 'pursuer'},inputs: {n_inputs}, chromosome length (number of weights): {c_length}")
+    print(f"training {'evader' if learner == EVADER else 'pursuer'}, chromosome length (number of weights): {c_length}")
 
     # 1: Generating random population: p_size MLPs, each a vector of c_length random weights
-    population = [parameters_to_vector(MLP(n_inputs, hidden).parameters()).detach() for _ in range(p_size)]
+    population = [parameters_to_vector(MLP(size, hidden, handcrafted).parameters()).detach() for _ in range(p_size)]
+
+    pool = [opponent_strategy]
+    if mixed:
+        opponent = 1 - learner
+        pool = list((EVADER_STRATEGIES if opponent == EVADER else PURSUER_STRATEGIES).values())
+        if dqn_usable(opponent):
+            pool.append(DQNAgent(opponent))
+        ga_path = GA_EVADER_PATH if opponent == EVADER else GA_PATH
+        if usable(ga_path):
+            pool.append(GAAgent(ga_path))
 
     # 2: Fitness of one chromosome = put its weights in the MLP and let it play `games` full games
     def fitness(chromosome: torch.Tensor, gen: int) -> float:
         vector_to_parameters(chromosome, net.parameters())
         # every MLP of the same generation plays the SAME maps (fair), maps change every generation
-        return float(
-            np.mean(
-                [
-                    play(net, learner, opponent_strategy, seed + gen * games + g, n_pursuers, max_steps, radius, n_mates, n_opps, encircle)
-                    for g in range(games)
-                ]
-            )
-        )
+        first = gen * games  # game k plays map seed + k against pool opponent k
+        return float(np.mean([play(net, learner, pool[k % len(pool)], seed + k, n_pursuers, max_steps, radius) for k in range(first, first + games)]))
 
     def select_parent(scores, population):
         candidates = rng.choice(p_size, size=3, replace=False)
@@ -206,12 +155,8 @@ def train(
 
         # Create the remaining children
         while len(new_population) < p_size:
-            parent1 = select_parent(scores, population)  # from the OLD population
-            parent2 = select_parent(scores, population)
-
-            # crossover: first part of weights from parent1, rest from parent2
-            point = int(rng.integers(1, c_length))
-            child = torch.cat((parent1[:point], parent2[point:]))
+            # mutation-only evolution: copy one parent from the OLD population, no crossover
+            child = select_parent(scores, population).clone()
 
             # mutation: add small random noise to some weights (instead of a random new move)
             mask = torch.from_numpy(rng.random(c_length) < mutation)
@@ -242,20 +187,31 @@ class GAAgent:
             if not self.path.exists():
                 raise SystemExit(f"{self.path} not found, train first with tag-train-ga")
             checkpoint = torch.load(self.path)
-            if "n_inputs" not in checkpoint:
-                raise SystemExit(f"{self.path} was trained with the old grid input, train again with tag-train-ga")
-            self.n_mates, self.n_opps, self.radius = checkpoint["n_mates"], checkpoint["n_opps"], checkpoint["radius"]
-            self.net = MLP(checkpoint["n_inputs"], tuple(checkpoint["hidden"]))
+            self.net = MLP(obs.shape[1], tuple(checkpoint["hidden"]), checkpoint.get("handcrafted", False))
             self.net.load_state_dict(checkpoint["state_dict"])
             self.net.eval()
-        return choose_move(self.net, obs, rng, self.n_mates, self.n_opps, self.radius)
+        return choose_move(self.net, obs, rng)
 
 
-GAPursuer = GAAgent
+def usable(path: str) -> bool:
+    """Weights load only for the observation layout they were trained with."""
+    if not Path(path).exists():
+        return False
+    checkpoint = torch.load(path)
+    try:
+        MLP(Arena().observe(0).shape[1], tuple(checkpoint["hidden"]), checkpoint.get("handcrafted", False)).load_state_dict(checkpoint["state_dict"])
+    except RuntimeError:
+        return False
+    return True
+
+
+GAPursuer = GAAgent  # purana naam, taake purana code bhi chalta rahe
 
 
 def make_opponent(role, name: str):
     """Opponent ka naam -> strategy. "neuro" = pehle se trained GA-MLP us role ke liye."""
+    if name == "dqn":
+        return DQNAgent(role)
     if name == "neuro":
         return GAAgent(GA_EVADER_PATH if role == EVADER else GA_PATH)
     strategies = EVADER_STRATEGIES if role == EVADER else PURSUER_STRATEGIES
@@ -266,19 +222,20 @@ def make_opponent(role, name: str):
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--role", choices=["pursuer", "evader"], default="pursuer", help="which role is trained")
-    parser.add_argument("-e", "--evader", default="greedy", help="evader strategy when pursuer is under training")
-    parser.add_argument("-p", "--pursuer", default="greedy", help="pursuers strategy when evader is under training")
+    parser.add_argument("--role", choices=["pursuer", "evader"], default="pursuer", help="kis ka MLP train karna hai")
+    parser.add_argument("-e", "--evader", default="greedy", help="evader ki strategy jab pursuer train ho raha ho (ya 'dqn', 'neuro')")
+    parser.add_argument("-p", "--pursuer", default="greedy", help="pursuers ki strategy jab evader train ho raha ho (ya 'dqn', 'neuro')")
 
-    parser.add_argument("-g", "--generations", type=int, default=200)
+    parser.add_argument("-g", "--generations", type=int, default=100)
     parser.add_argument("-ps", "--population", type=int, default=50)
-    parser.add_argument("--games", type=int, default=10)
-    parser.add_argument("-np", "--pursuers", type=int, default=3)
-    parser.add_argument("-m", "--max-steps", type=int, default=200)
+    parser.add_argument("--games", type=int, default=8)
+    parser.add_argument("-np", "--pursuers", type=int, default=2)
+    parser.add_argument("-m", "--max-steps", type=int, default=100)
     parser.add_argument("-r", "--radius", type=int, default=3)
-    parser.add_argument("--hidden", type=int, nargs="+", default=[32])
-    parser.add_argument("--encircle", type=float, default=5.0, help="weight of the encircling reward (pursuer only)")
+    parser.add_argument("--hidden", type=int, nargs="+", default=[8, 8])
     parser.add_argument("-o", "--out", default=None, help="default: ga_pursuer.pt ya ga_evader.pt")
+    parser.add_argument("--mixed", action="store_true", help="train against every opponent in turn (strategies, DQN, saved GA-MLP)")
+    parser.add_argument("--handcrafted", action="store_true", help="13 hand-picked features instead of the whole grid")
     args = parser.parse_args()
 
     if args.role == "evader":
@@ -291,7 +248,6 @@ def main() -> None:
     net = train(
         learner,
         opponent,
-        EVADER_STRATEGIES[args.evader],
         p_size=args.population,
         generations=args.generations,
         games=args.games,
@@ -299,19 +255,9 @@ def main() -> None:
         n_pursuers=args.pursuers,
         max_steps=args.max_steps,
         radius=args.radius,
-        encircle=args.encircle,
+        mixed=args.mixed,
+        handcrafted=args.handcrafted,
     )
-    n_mates, n_opps = team_sizes(learner, args.pursuers)
-    torch.save(
-        {
-            "state_dict": net.state_dict(),
-            "radius": args.radius,
-            "hidden": args.hidden,
-            "role": args.role,
-            "n_mates": n_mates,
-            "n_opps": n_opps,
-            "n_inputs": feature_size(n_mates, n_opps),
-        },
-        out,
-    )
+    checkpoint = {"state_dict": net.state_dict(), "radius": args.radius, "hidden": args.hidden, "role": args.role, "handcrafted": args.handcrafted}
+    torch.save(checkpoint, out)
     print(f"saved {out}")
