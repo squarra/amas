@@ -4,9 +4,11 @@ from pathlib import Path
 
 import numpy as np
 
-from tag.arena import EVADER, PURSUER
+from tag.arena import EVADER, MAP, PURSUER, Arena
 from tag.dqn import DQNAgent, usable
 from tag.episode import evaluate
+from tag.mlp_ga import GA_EVADER_PATH, GA_PATH, GAAgent
+from tag.mlp_ga import usable as ga_usable
 from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES
 
 
@@ -22,31 +24,39 @@ def main() -> None:
     parser.add_argument("-r", "--radius", type=int)
     parser.add_argument("-m", "--max-steps", type=int, default=200)
     parser.add_argument("-n", "--episodes", type=int, default=100)
+    parser.add_argument("--grid", type=Path, help="14x14 map file (# = wall, . = free), default: the built-in map")
     args = parser.parse_args()
+    grid = args.grid.read_text() if args.grid else MAP
+    if Arena(grid=grid).walls.shape != Arena().walls.shape:  # the learned agents are sized to the built-in map
+        parser.error("--grid must be the same size as the built-in map")
 
     pursuers, evaders = dict(PURSUER_STRATEGIES), dict(EVADER_STRATEGIES)
-    # DQN weights only work with the role and observation layout they were trained with; skip instead of crashing mid-run
+    # learned weights only work with the role and observation layout they were trained with; skip instead of crashing mid-run
     if usable(PURSUER):
         pursuers["dqn"] = DQNAgent(PURSUER)
     if usable(EVADER):
         evaders["dqn"] = DQNAgent(EVADER)
+    if ga_usable(GA_PATH):
+        pursuers["ga-mlp"] = GAAgent(GA_PATH)
+    if ga_usable(GA_EVADER_PATH):
+        evaders["ga-mlp"] = GAAgent(GA_EVADER_PATH)
 
     # same seed range for every cell (common random numbers), so cells are directly comparable
     rates = np.zeros((len(pursuers), len(evaders)))
     steps = rates.copy()
-    episodes = [("pursuer", "evader", "seed", "caught", "steps")]
+    episodes = [("pursuer", "evader", "seed", "caught", "steps", "seconds")]
     for i, (p_name, pursuer) in enumerate(pursuers.items()):
         for j, (e_name, evader) in enumerate(evaders.items()):
             strategies = {PURSUER: pursuer, EVADER: evader}
-            caught, n_steps = evaluate(strategies, args.episodes, args.evaders, args.pursuers, args.seed, args.max_steps, args.radius)
+            caught, n_steps, seconds = evaluate(strategies, args.episodes, args.evaders, args.pursuers, args.seed, args.max_steps, args.radius, grid)
             rates[i, j], steps[i, j] = caught.mean(), n_steps.mean()
-            episodes += [(p_name, e_name, args.seed + k, int(c), int(s)) for k, (c, s) in enumerate(zip(caught, n_steps))]
+            episodes += [(p_name, e_name, args.seed + k, int(c), int(s), f"{t:.4f}") for k, (c, s, t) in enumerate(zip(caught, n_steps, seconds))]
 
     p_names, e_names = list(pursuers), list(evaders)
     out = [
         (
             f"Capture rate ±95% CI (mean steps). {args.pursuers} pursuers vs {args.evaders} evaders, {args.episodes} episodes, "
-            f"seeds {args.seed}–{args.seed + args.episodes - 1}, radius {args.radius or 'full'}, max steps {args.max_steps}\n"
+            f"seeds {args.seed}–{args.seed + args.episodes - 1}, radius {args.radius or 'full'}, max steps {args.max_steps}, map {args.grid or 'built-in'}\n"
         ),
         "| pursuer \\ evader | " + " | ".join(e_names) + " | mean | worst |",
         "|---" * (len(e_names) + 3) + "|",
