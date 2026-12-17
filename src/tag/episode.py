@@ -1,6 +1,8 @@
+from time import perf_counter
+
 import numpy as np
 
-from tag.arena import EVADER, PURSUER, Arena
+from tag.arena import EVADER, MAP, PURSUER, Arena
 
 
 def play_turn(arena: Arena, team: int, strategy, radius: int | None = None) -> None:
@@ -23,12 +25,21 @@ def run_episode(arena: Arena, strategies: dict, max_steps: int, radius: int | No
 
 
 def evaluate(
-    strategies: dict, episodes: int, n_evaders: int, n_pursuers: int, seed: int, max_steps: int, radius: int | None = None
-) -> tuple[np.ndarray, np.ndarray]:
-    """Play one episode per seed; return whether each was a capture and how many steps it took."""
-    caught, steps = [], []
+    strategies: dict,
+    episodes: int,
+    n_evaders: int,
+    n_pursuers: int,
+    seed: int,
+    max_steps: int,
+    radius: int | None = None,
+    grid: str = MAP,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Play one episode per seed; return whether each was a capture, how many steps it took and its wall-clock seconds."""
+    caught, steps, seconds = [], [], []
     for s in range(seed, seed + episodes):
-        arena = Arena(n_evaders, n_pursuers, s)
+        arena = Arena(n_evaders, n_pursuers, s, grid)
+        start = perf_counter()
         steps.append(run_episode(arena, strategies, max_steps, radius))
+        seconds.append(perf_counter() - start)
         caught.append(arena.caught())
-    return np.array(caught), np.array(steps)
+    return np.array(caught), np.array(steps), np.array(seconds)
