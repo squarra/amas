@@ -100,6 +100,19 @@ def usable(role: int) -> bool:
     return True
 
 
+def check_checkpoint(path: str, role: int) -> None:
+    name = ROLE_NAMES[role]
+    if not Path(path).exists():
+        raise SystemExit(f"{path} not found")
+    checkpoint = torch.load(path)
+    if checkpoint.get("role", "pursuer") != name:
+        raise SystemExit(f"{path} was trained for the {checkpoint.get('role', 'pursuer')} role, not {name}")
+    try:
+        QNetwork().load_state_dict(checkpoint["state_dict"])
+    except RuntimeError:
+        raise SystemExit(f"{path} was trained with an older observation layout, retrain with tag-train")
+
+
 class DQNAgent:
     def __init__(self, role: int = PURSUER, path: str | None = None):
         self.role = role
@@ -146,8 +159,9 @@ def update(net: QNetwork, target: QNetwork, optimizer: torch.optim.Optimizer, ba
 
 def train(
     episodes: int,
-    opponent,
+    opponents: dict,
     role: int = PURSUER,
+    opponent_weights: dict[str, float] | None = None,
     n_pursuers: int = 2,
     max_steps: int = 200,
     radius: int | None = None,
@@ -159,18 +173,24 @@ def train(
     warmup: int = 1_000,
     train_every: int = 4,
     target_sync: int = 250,
+    eps_start: float = 1.0,
     eps_end: float = 0.05,
     seed: int = 10_000,
+    init_state: dict | None = None,
 ) -> QNetwork:
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
     net = QNetwork()
+    if init_state is not None:
+        net.load_state_dict(init_state)
     target = QNetwork()
     target.load_state_dict(net.state_dict())
     optimizer = torch.optim.Adam(net.parameters(), lr=lr)
     buffer = ReplayBuffer(buffer_size, Arena().observe(0).shape)
     weights = {**REWARD_WEIGHTS[role], "novelty": novelty}
-    captures, lengths, losses, updates, total_steps = [], [], [], 0, 0
+    names = list(opponents)
+    probs = None if opponent_weights is None else np.array([opponent_weights[n] for n in names]) / sum(opponent_weights[n] for n in names)
+    captures, lengths, faced, losses, updates, total_steps = [], [], [], [], 0, 0
 
     def agent(obs: np.ndarray, _) -> int:
         if rng.random() < eps:
@@ -182,14 +202,15 @@ def train(
         return action
 
     for episode in range(episodes):
-        eps = max(eps_end, 1 - episode / (0.6 * episodes))
+        eps = max(eps_end, eps_start * (1 - episode / (0.6 * episodes)))
+        name = names[rng.choice(len(names), p=probs)] if len(names) > 1 else names[0]
         arena = Arena(1, n_pursuers, seed + episode)
         learners = np.flatnonzero(arena.roles == role)
 
         steps = 0
         while not arena.caught() and steps < max_steps:
             turns, before = [], arena.positions.copy()
-            play_round(arena, {role: agent, 1 - role: opponent}, radius)
+            play_round(arena, {role: agent, 1 - role: opponents[name]}, radius)
             steps += 1
             total_steps += 1
             captured = arena.caught()
@@ -208,13 +229,19 @@ def train(
 
         captures.append(arena.caught())
         lengths.append(steps)
+        faced.append(name)
         if (episode + 1) % max(1, episodes // 10) == 0:
             chunk = max(1, episodes // 10)
             loss = np.mean(losses[-1000:]) if losses else float("nan")
-            print(
+            line = (
                 f"episode {episode + 1}/{episodes}, eps {eps:.2f}, capture rate {np.mean(captures[-chunk:]):.0%}, "
                 f"mean steps {np.mean(lengths[-chunk:]):.1f}, loss {loss:.3f}"
             )
+            if len(names) > 1:
+                recent = list(zip(faced[-chunk:], captures[-chunk:]))
+                per = [f"{n} {np.mean([c for f, c in recent if f == n]):.0%}" for n in names if any(f == n for f, _ in recent)]
+                line += " | " + ", ".join(per)
+            print(line)
 
     return net
 
@@ -223,8 +250,10 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("-n", "--episodes", type=int, default=2_000)
     parser.add_argument("--role", choices=ROLES, default="pursuer")
-    parser.add_argument("-e", "--evader", choices=[*EVADER_STRATEGIES, "neuro"])
-    parser.add_argument("-p", "--pursuer", choices=[*PURSUER_STRATEGIES, "neuro"])
+    parser.add_argument("-e", "--evader", nargs="+", choices=[*EVADER_STRATEGIES, "neuro"])
+    parser.add_argument("-p", "--pursuer", nargs="+", choices=[*PURSUER_STRATEGIES, "neuro"])
+    parser.add_argument("--vs", nargs="+", default=[])
+    parser.add_argument("-s", "--seed", type=int, default=10_000)
     parser.add_argument("-np", "--pursuers", type=int, default=2)
     parser.add_argument("-m", "--max-steps", type=int, default=200)
     parser.add_argument("-r", "--radius", type=int)
@@ -241,18 +270,33 @@ def main() -> None:
         parser.error("the novelty bonus is only meant for pursuers")
     from tag.mlp_ga import make_opponent  # here, not at the top: mlp_ga imports dqn
 
-    opponent = make_opponent(1 - role, (args.pursuer if role == EVADER else args.evader) or "greedy")
-    out = args.out or DQN_PATHS[role]
+    chosen = args.pursuer if role == EVADER else args.evader
+    opponents = {name: make_opponent(1 - role, name) for name in chosen or ([] if args.vs else ["greedy"])}
+    for path in args.vs:
+        check_checkpoint(path, 1 - role)
+        opponents[Path(path).stem] = DQNAgent(1 - role, path)
+    out = Path(args.out or DQN_PATHS[role])
 
     net = train(
         args.episodes,
-        opponent,
+        opponents,
         role=role,
         n_pursuers=args.pursuers,
         max_steps=args.max_steps,
         radius=args.radius,
         novelty=args.novelty,
+        seed=args.seed,
     )
-    checkpoint = {"state_dict": net.state_dict(), "role": args.role, "radius": args.radius, "novelty": args.novelty}
+    checkpoint = {
+        "state_dict": net.state_dict(),
+        "role": args.role,
+        "radius": args.radius,
+        "novelty": args.novelty,
+        "opponents": list(opponents),
+        "episodes": args.episodes,
+        "seed": args.seed,
+        "n_pursuers": args.pursuers,
+    }
+    out.parent.mkdir(parents=True, exist_ok=True)
     torch.save(checkpoint, out)
     print(f"saved {out}")
