@@ -5,7 +5,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from tag.arena import EVADER, MOVES, PURSUER, Arena
+from tag.arena import EVADER, MOVES, PURSUER, VISITED, Arena
 from tag.episode import play_round
 from tag.strategies import EVADER_STRATEGIES, PURSUER_STRATEGIES, legal_actions
 
@@ -23,12 +23,13 @@ def downsample(n: int) -> int:
 
 
 class QNetwork(nn.Module):
-    def __init__(self):
+    def __init__(self, channels: int | None = None):
         super().__init__()
-        channels, size, _ = Arena().observe(0).shape
+        all_channels, size, _ = Arena().observe(0).shape
+        self.channels = channels or all_channels  # older checkpoints were trained on the first channels only
         out = downsample(downsample(size))
         self.net = nn.Sequential(
-            nn.Conv2d(channels, 16, 3, padding=1),
+            nn.Conv2d(self.channels, 16, 3, padding=1),
             nn.ReLU(),
             nn.Conv2d(16, 32, 3, stride=2, padding=1),
             nn.ReLU(),
@@ -86,6 +87,15 @@ def masked_q(net: QNetwork, obs: torch.Tensor, legal: torch.Tensor) -> torch.Ten
     return net(obs).masked_fill(~legal, float("-inf"))
 
 
+def saved_net(checkpoint: dict) -> QNetwork:
+    channels = checkpoint["state_dict"]["net.0.weight"].shape[1]
+    if channels <= VISITED:  # layouts before VISITED had other channels at these indices
+        raise RuntimeError(f"{channels} channels")
+    net = QNetwork(channels)
+    net.load_state_dict(checkpoint["state_dict"])
+    return net
+
+
 def usable(role: int) -> bool:
     path = Path(DQN_PATHS[role])
     if not path.exists():
@@ -94,7 +104,7 @@ def usable(role: int) -> bool:
     if checkpoint.get("role", "pursuer") != ROLE_NAMES[role]:
         return False
     try:
-        QNetwork().load_state_dict(checkpoint["state_dict"])
+        saved_net(checkpoint)
     except RuntimeError:
         return False
     return True
@@ -108,7 +118,7 @@ def check_checkpoint(path: str, role: int) -> None:
     if checkpoint.get("role", "pursuer") != name:
         raise SystemExit(f"{path} was trained for the {checkpoint.get('role', 'pursuer')} role, not {name}")
     try:
-        QNetwork().load_state_dict(checkpoint["state_dict"])
+        saved_net(checkpoint)
     except RuntimeError:
         raise SystemExit(f"{path} was trained with an older observation layout, retrain with tag-train")
 
@@ -127,14 +137,13 @@ class DQNAgent:
             checkpoint = torch.load(self.path)
             if checkpoint.get("role", "pursuer") != name:
                 raise SystemExit(f"{self.path} was trained for the {checkpoint.get('role', 'pursuer')} role, not {name}")
-            self.net = QNetwork()
             try:
-                self.net.load_state_dict(checkpoint["state_dict"])
+                self.net = saved_net(checkpoint)
             except RuntimeError:
                 raise SystemExit(f"{self.path} was trained with an older observation layout, retrain with tag-train")
             self.net.eval()
         with torch.no_grad():
-            q = masked_q(self.net, torch.from_numpy(obs[None]), torch.from_numpy(legal_mask(obs)[None]))
+            q = masked_q(self.net, torch.from_numpy(obs[None, : self.net.channels]), torch.from_numpy(legal_mask(obs)[None]))
         return int(q.argmax())
 
 

@@ -17,11 +17,12 @@ GA_EVADER_PATH = "ga_evader.pt"
 
 
 class MLP(nn.Module):
-    def __init__(self, size: int, hidden: tuple[int, ...] = (8, 8), handcrafted: bool = False):
+    def __init__(self, size: int, hidden: tuple[int, ...] = (8, 8), handcrafted: bool = False, features: int = 0):
         super().__init__()
         layers: list[nn.Module] = [nn.Flatten()]
         self.handcrafted = handcrafted
-        in_features = HANDCRAFTED if handcrafted else size * size
+        self.memory = handcrafted and features != OLD_HANDCRAFTED  # older checkpoints use the 13 features without memory
+        in_features = (HANDCRAFTED if self.memory else OLD_HANDCRAFTED) if handcrafted else size * size
         for h in hidden:
             layers += [nn.Linear(in_features, h), nn.ReLU()]
             in_features = h
@@ -42,6 +43,20 @@ def reduced_input(obs: np.ndarray) -> np.ndarray:
 
 
 HANDCRAFTED = 20  # number of handcrafted features
+OLD_HANDCRAFTED = 13  # before the memory channels
+
+
+def old_handcrafted_input(obs: np.ndarray) -> np.ndarray:
+    """13 features: walls next to self, then offsets to the 2 nearest opponents and the nearest teammate."""
+    pos = np.argwhere(obs[SELF])[0]
+    scale = max(obs.shape[1:]) - 1
+    features = [float(not is_free(obs[WALLS], *(pos + move))) for move in MOVES[1:]]
+    for cells, count in ((obs[OPPONENTS] > 0, 2), ((obs[TEAM] > 0) & (obs[SELF] == 0), 1)):
+        offsets = sorted(np.argwhere(cells) - pos, key=lambda d: np.abs(d).sum())[:count]
+        for dr, dc in offsets:
+            features += [1.0, dr / scale, dc / scale]
+        features += [0.0, 0.0, 0.0] * (count - len(offsets))  # slot empty: agent not there or not seen
+    return np.asarray(features, dtype=np.float32)
 
 
 def handcrafted_input(obs: np.ndarray) -> np.ndarray:
@@ -82,10 +97,11 @@ def legal_mask(obs: np.ndarray) -> np.ndarray:
 
 def choose_move(net: MLP, obs: np.ndarray, rng: np.random.Generator) -> int:
     """obs will be given to MLP and 5 scores are returned for each move. evader or pursure will choose move with highest value."""
-    if not (obs[LAST_SEEN] if net.handcrafted else obs[OPPONENTS]).any():
+    if not (obs[LAST_SEEN] if net.memory else obs[OPPONENTS]).any():
         return random_strategy(obs, rng)
+    features = handcrafted_input if net.memory else old_handcrafted_input if net.handcrafted else reduced_input
     with torch.no_grad():
-        scores = net(torch.from_numpy((handcrafted_input(obs) if net.handcrafted else reduced_input(obs))[None]))[0]
+        scores = net(torch.from_numpy(features(obs)[None]))[0]
     scores[~torch.from_numpy(legal_mask(obs))] = float("-inf")
     return int(scores.argmax())
 
@@ -195,6 +211,11 @@ def train(
     return net
 
 
+def saved_mlp(checkpoint: dict, size: int) -> MLP:
+    features = checkpoint["state_dict"]["net.1.weight"].shape[1]  # net.0 is Flatten
+    return MLP(size, tuple(checkpoint["hidden"]), checkpoint.get("handcrafted", False), features)
+
+
 class GAAgent:
     """Strategy used in the game: load the evolved MLP once, then one forward pass per step."""
 
@@ -207,7 +228,7 @@ class GAAgent:
             if not self.path.exists():
                 raise SystemExit(f"{self.path} not found, train first with tag-train-ga")
             checkpoint = torch.load(self.path)
-            self.net = MLP(obs.shape[1], tuple(checkpoint["hidden"]), checkpoint.get("handcrafted", False))
+            self.net = saved_mlp(checkpoint, obs.shape[1])
             try:
                 self.net.load_state_dict(checkpoint["state_dict"])
             except RuntimeError:
@@ -222,7 +243,7 @@ def usable(path: str) -> bool:
         return False
     checkpoint = torch.load(path)
     try:
-        MLP(Arena().observe(0).shape[1], tuple(checkpoint["hidden"]), checkpoint.get("handcrafted", False)).load_state_dict(checkpoint["state_dict"])
+        saved_mlp(checkpoint, Arena().observe(0).shape[1]).load_state_dict(checkpoint["state_dict"])
     except RuntimeError:
         return False
     return True
