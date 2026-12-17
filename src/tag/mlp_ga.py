@@ -103,8 +103,8 @@ def play(net: MLP, learner, opponent_strategy, seed: int, n_pursuers: int, max_s
 
     if learner == EVADER:
         if arena.caught():
-            return steps 
-        return max_steps + total_distance / steps 
+            return steps
+        return max_steps + total_distance / steps
 
     if arena.caught():
         return 100 + (max_steps - steps)
@@ -228,7 +228,7 @@ def usable(path: str) -> bool:
     return True
 
 
-GAPursuer = GAAgent 
+GAPursuer = GAAgent
 
 
 def make_opponent(role, name: str):

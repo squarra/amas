@@ -93,7 +93,7 @@ def usable(role: int) -> bool:
     checkpoint = torch.load(path)
     if checkpoint.get("role", "pursuer") != ROLE_NAMES[role]:
         return False
-    try: 
+    try:
         QNetwork().load_state_dict(checkpoint["state_dict"])
     except RuntimeError:
         return False
