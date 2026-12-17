@@ -55,10 +55,10 @@ class ReplayBuffer:
         self.capacity = capacity
         self.index = 0
         self.size = 0
-        self.obs = np.zeros((capacity, *obs_shape), dtype=bool)
+        self.obs = np.zeros((capacity, *obs_shape), dtype=np.float16)  # float: LAST_SEEN fades from 1 to 0
         self.actions = np.zeros(capacity, dtype=np.int64)
         self.rewards = np.zeros(capacity, dtype=np.float32)
-        self.next_obs = np.zeros((capacity, *obs_shape), dtype=bool)
+        self.next_obs = np.zeros((capacity, *obs_shape), dtype=np.float16)
         self.dones = np.zeros(capacity, dtype=bool)
         self.next_legal = np.zeros((capacity, len(MOVES)), dtype=bool)
 
@@ -93,7 +93,7 @@ def usable(role: int) -> bool:
     checkpoint = torch.load(path)
     if checkpoint.get("role", "pursuer") != ROLE_NAMES[role]:
         return False
-    try:  # weights from an older observation layout have other tensor shapes
+    try:
         QNetwork().load_state_dict(checkpoint["state_dict"])
     except RuntimeError:
         return False

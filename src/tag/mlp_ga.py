@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn.utils import parameters_to_vector, vector_to_parameters
 
-from tag.arena import EVADER, MOVES, OPPONENTS, PURSUER, SELF, TEAM, WALLS, Arena, is_free
+from tag.arena import EVADER, LAST_SEEN, MOVED_TEAM, MOVES, OPPONENTS, PREV_SELF, PREV_TEAM, PURSUER, SELF, TEAM, WALLS, Arena, is_free
 from tag.dqn import DQNAgent
 from tag.dqn import usable as dqn_usable
 from tag.episode import play_round
@@ -21,7 +21,7 @@ class MLP(nn.Module):
         super().__init__()
         layers: list[nn.Module] = [nn.Flatten()]
         self.handcrafted = handcrafted
-        in_features = 13 if handcrafted else size * size  # ek hi grid: walls, teammates, opponents sab ek saath
+        in_features = HANDCRAFTED if handcrafted else size * size
         for h in hidden:
             layers += [nn.Linear(in_features, h), nn.ReLU()]
             in_features = h
@@ -35,22 +35,42 @@ class MLP(nn.Module):
 def reduced_input(obs: np.ndarray) -> np.ndarray:
     grid = np.zeros(obs.shape[1:], dtype=np.float32)
     grid[obs[WALLS] > 0] = -1.0
-    grid[obs[TEAM] & ~obs[SELF]] = -0.5
-    grid[obs[SELF]] = 0.5
+    grid[(obs[TEAM] > 0) & (obs[SELF] == 0)] = -0.5
+    grid[obs[SELF] > 0] = 0.5
     grid[obs[OPPONENTS] > 0] = 1.0
     return grid
 
 
+HANDCRAFTED = 20  # number of handcrafted features
+
+
 def handcrafted_input(obs: np.ndarray) -> np.ndarray:
-    """13 features: walls next to self, then offsets to the 2 nearest opponents and the nearest teammate."""
+    """20 features:
+    4  wall next to me? (up, down, left, right)
+    2  my previous cell - my cell (point 6)
+    8  2 nearest opponents: visible?, dr, dc, age. dr, dc point to where it is, or where my team last saw it;
+       age 0 = seen now ... 1 = never seen or forgotten (point 7)
+    6  nearest teammate: present?, dr, dc, its previous cell (dr, dc, point 6), moved already this turn? (point 5)"""
     pos = np.argwhere(obs[SELF])[0]
     scale = max(obs.shape[1:]) - 1
     features = [float(not is_free(obs[WALLS], *(pos + move))) for move in MOVES[1:]]
-    for cells, count in ((obs[OPPONENTS], 2), (obs[TEAM] & ~obs[SELF], 1)):
-        offsets = sorted(np.argwhere(cells) - pos, key=lambda d: np.abs(d).sum())[:count]
-        for dr, dc in offsets:
-            features += [1.0, dr / scale, dc / scale]
-        features += [0.0, 0.0, 0.0] * (count - len(offsets))  # slot empty: agent not there or not seen
+    features += list(np.argwhere(obs[PREV_SELF])[0] - pos)
+
+    seen = obs[LAST_SEEN]
+    opponents = sorted(np.argwhere(seen > 0), key=lambda cell: np.abs(cell - pos).sum())[:2]
+    for cell in opponents:
+        dr, dc = cell - pos
+        features += [float(obs[OPPONENTS, *cell] > 0), dr / scale, dc / scale, 1.0 - float(seen[*cell])]
+    features += [0.0, 0.0, 0.0, 1.0] * (2 - len(opponents))  # slot empty: never seen or forgotten
+
+    mates = sorted(np.argwhere((obs[TEAM] > 0) & (obs[SELF] == 0)), key=lambda cell: np.abs(cell - pos).sum())
+    if mates:
+        mate = mates[0]
+        before = [cell for cell in np.argwhere(obs[PREV_TEAM]) if np.abs(cell - mate).sum() <= 1]  # agents move one cell
+        before = before[0] if before else mate
+        features += [1.0, *((mate - pos) / scale), *((before - pos) / scale), float(obs[MOVED_TEAM, *mate] > 0)]
+    else:
+        features += [0.0] * 6  # evader: no teammate
     return np.asarray(features, dtype=np.float32)
 
 
@@ -62,7 +82,7 @@ def legal_mask(obs: np.ndarray) -> np.ndarray:
 
 def choose_move(net: MLP, obs: np.ndarray, rng: np.random.Generator) -> int:
     """obs will be given to MLP and 5 scores are returned for each move. evader or pursure will choose move with highest value."""
-    if not obs[OPPONENTS].any():
+    if not (obs[LAST_SEEN] if net.handcrafted else obs[OPPONENTS]).any():
         return random_strategy(obs, rng)
     with torch.no_grad():
         scores = net(torch.from_numpy((handcrafted_input(obs) if net.handcrafted else reduced_input(obs))[None]))[0]
@@ -83,8 +103,8 @@ def play(net: MLP, learner, opponent_strategy, seed: int, n_pursuers: int, max_s
 
     if learner == EVADER:
         if arena.caught():
-            return steps  # pakda gaya: jitni der bacha, utna achha (0 ... max_steps)
-        return max_steps + total_distance / steps  # bach gaya: hamesha pakray jaane se behtar, aur jitna door raha utna achha
+            return steps
+        return max_steps + total_distance / steps
 
     if arena.caught():
         return 100 + (max_steps - steps)
@@ -188,7 +208,10 @@ class GAAgent:
                 raise SystemExit(f"{self.path} not found, train first with tag-train-ga")
             checkpoint = torch.load(self.path)
             self.net = MLP(obs.shape[1], tuple(checkpoint["hidden"]), checkpoint.get("handcrafted", False))
-            self.net.load_state_dict(checkpoint["state_dict"])
+            try:
+                self.net.load_state_dict(checkpoint["state_dict"])
+            except RuntimeError:
+                raise SystemExit(f"{self.path} was trained with other input features, train again with tag-train-ga")
             self.net.eval()
         return choose_move(self.net, obs, rng)
 
@@ -205,11 +228,11 @@ def usable(path: str) -> bool:
     return True
 
 
-GAPursuer = GAAgent  # purana naam, taake purana code bhi chalta rahe
+GAPursuer = GAAgent
 
 
 def make_opponent(role, name: str):
-    """Opponent ka naam -> strategy. "neuro" = pehle se trained GA-MLP us role ke liye."""
+
     if name == "dqn":
         return DQNAgent(role)
     if name == "neuro":
@@ -223,8 +246,8 @@ def make_opponent(role, name: str):
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--role", choices=["pursuer", "evader"], default="pursuer", help="kis ka MLP train karna hai")
-    parser.add_argument("-e", "--evader", default="greedy", help="evader ki strategy jab pursuer train ho raha ho (ya 'dqn', 'neuro')")
-    parser.add_argument("-p", "--pursuer", default="greedy", help="pursuers ki strategy jab evader train ho raha ho (ya 'dqn', 'neuro')")
+    parser.add_argument("-e", "--evader", default="greedy", help="evaders strategy when pursuer is under training ('dqn', 'neuro')")
+    parser.add_argument("-p", "--pursuer", default="greedy", help="pursuers strategy when evader is under training ('dqn', 'neuro')")
 
     parser.add_argument("-g", "--generations", type=int, default=100)
     parser.add_argument("-ps", "--population", type=int, default=50)
@@ -235,7 +258,7 @@ def main() -> None:
     parser.add_argument("--hidden", type=int, nargs="+", default=[8, 8])
     parser.add_argument("-o", "--out", default=None, help="default: ga_pursuer.pt ya ga_evader.pt")
     parser.add_argument("--mixed", action="store_true", help="train against every opponent in turn (strategies, DQN, saved GA-MLP)")
-    parser.add_argument("--handcrafted", action="store_true", help="13 hand-picked features instead of the whole grid")
+    parser.add_argument("--handcrafted", action="store_true", help=f"{HANDCRAFTED} hand-picked features instead of the whole grid")
     args = parser.parse_args()
 
     if args.role == "evader":
